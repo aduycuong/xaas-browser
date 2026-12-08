@@ -39,7 +39,7 @@ def logs_dir() -> Path:
 class Settings:
     """What the person chooses in the tray."""
 
-    headless: bool = False
+    headless: bool = True
     #: Chrome to launch; empty finds the installed Google Chrome.
     chrome_path: str = ""
 
@@ -75,7 +75,7 @@ def _write(name: str, value: dict) -> None:
 
 def load_settings() -> Settings:
     raw = _read("settings.json") or {}
-    return Settings(headless=bool(raw.get("headless", False)), chrome_path=str(raw.get("chrome_path", "")))
+    return Settings(headless=bool(raw.get("headless", True)), chrome_path=str(raw.get("chrome_path", "")))
 
 
 def save_settings(settings: Settings) -> None:

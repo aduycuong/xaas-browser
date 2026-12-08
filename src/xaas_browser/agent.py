@@ -48,6 +48,9 @@ class AgentRuntime:
         self._stopping = asyncio.Event()
         self._session_task: asyncio.Task[None] | None = None
         self._hub: RemoteHub | None = None
+        #: Set to send the next heartbeat now (Chrome closed or restarted), not at the end of the interval.
+        self._heartbeat_now = asyncio.Event()
+        self.chrome.on_closed.append(self._chrome_closed)
 
     # -- state shown in the tray ---------------------------------------------------------------------------------
 
@@ -123,7 +126,9 @@ class AgentRuntime:
                 await api.heartbeat(chrome_running=self.chrome.running, headless=self.chrome.headless if self.chrome.running else self.settings.headless, remote_sessions=self.remote_sessions)
                 attempt = 0
                 self._set_status("online", pairing.base_url)
-                await asyncio.sleep(interval)
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(self._heartbeat_now.wait(), interval)
+                self._heartbeat_now.clear()
             except Unpaired:
                 raise
             except (httpx.HTTPError, ApiError) as error:
@@ -202,6 +207,16 @@ class AgentRuntime:
             if self._hub:
                 await self._hub.stop_all()
             await self.chrome.restart(headless=headless)
+            self._heartbeat_now.set()
+
+    async def _chrome_closed(self) -> None:
+        """The person closed Chrome: end the remote sessions (their picture is gone) and tell XAAS now."""
+        if self._hub:
+            await self._hub.stop_all()
+        self._heartbeat_now.set()
+        for listener in list(self.listeners):
+            with contextlib.suppress(Exception):
+                listener(self.status)
 
     async def restart_chrome(self) -> None:
         await self.set_headless(self.settings.headless, restart=True)

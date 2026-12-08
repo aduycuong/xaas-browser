@@ -14,12 +14,15 @@ The app **opens no port**. It connects out to XAAS:
 ## Use
 
 1. In XAAS: **Connections → New → Browser → Create pairing code**. It looks like `K7P2-9QXM@xaas.example.com`.
-2. Start the app (tray icon "B"), choose **Pair with XAAS…** and paste the code. One code, once, for 10 minutes.
+2. Start the app (the XAAS logo in the tray), choose **Pair with XAAS…** and paste the code. One code, once, for 10 minutes.
 3. The card in XAAS turns **Online**. **Remote control** shows this Chrome; sign in to your sites there.
 
 The app sends a heartbeat every 30 s; XAAS shows it offline after 90 s without one. It reconnects by itself after a
 network drop or a sleep. If the connection is removed or paired again in XAAS, the app gets a 401 and goes back to
 **Not paired**.
+
+Chrome runs **headless by default** (no window); untick **Headless (no window)** in the tray to see it. It starts when
+XAAS needs it (Remote control). If you close its window (its last tab), it stays closed until XAAS needs it again.
 
 Tray menu: status, **Pair with XAAS…**, **Headless (no window)**, **Restart Chrome**, **Open data folder**,
 **Open logs**, **Unpair**, **Quit**. Remote control works in headless mode too (the picture comes from Chrome's

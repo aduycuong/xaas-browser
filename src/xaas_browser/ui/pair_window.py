@@ -8,11 +8,17 @@ from collections.abc import Callable
 from concurrent.futures import Future
 from tkinter import ttk
 
+from PIL import ImageTk
+
+from xaas_browser.ui.logo import xaas_logo
+
 
 def open_pair_window(submit: Callable[[str], Future[str]]) -> None:
     """`submit` starts pairing on the agent's loop and returns its future (the device name, or an error)."""
     root = tk.Tk()
     root.title("XAAS Browser – Pair")
+    logo = ImageTk.PhotoImage(xaas_logo(32), master=root)
+    root.iconphoto(True, logo)
     root.resizable(False, False)
     root.attributes("-topmost", True)
     frame = ttk.Frame(root, padding=16)

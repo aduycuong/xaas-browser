@@ -15,6 +15,7 @@ from PIL import Image, ImageDraw
 
 from xaas_browser.agent import AgentRuntime, AgentStatus
 from xaas_browser.config import data_dir, logs_dir
+from xaas_browser.ui.logo import xaas_logo
 from xaas_browser.ui.pair_window import open_pair_window, run_on_loop
 
 logger = logging.getLogger(__name__)
@@ -24,11 +25,9 @@ _LABELS = {"online": "Online", "connecting": "Connecting…", "offline": "Offlin
 
 
 def _icon_image(state: str) -> Image.Image:
-    image = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(image)
-    draw.rounded_rectangle((4, 4, 60, 60), radius=12, fill="#1a73e8")
-    draw.text((21, 12), "B", fill="white", font_size=34)
-    draw.ellipse((42, 42, 62, 62), fill=_COLORS.get(state, "#9aa0a6"), outline="white", width=3)
+    """The XAAS logo with a dot for the status in the corner."""
+    image = xaas_logo(64)
+    ImageDraw.Draw(image).ellipse((42, 42, 63, 63), fill=_COLORS.get(state, "#9aa0a6"), outline="white", width=3)
     return image
 
 
