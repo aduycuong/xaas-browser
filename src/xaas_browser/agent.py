@@ -1,0 +1,224 @@
+"""
+The agent's life: wait to be paired, then send heartbeats and run commands until unpaired. It always connects out
+(no port is opened) and reconnects by itself after a network drop, a sleep or a restart of XAAS.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+import httpx
+
+from xaas_browser import api_client
+from xaas_browser.api_client import AgentApi, ApiError, Unpaired
+from xaas_browser.backoff import retry_delay
+from xaas_browser.chrome import ChromeController
+from xaas_browser.config import Pairing, clear_pairing, load_pairing, load_settings, save_pairing, save_settings
+from xaas_browser.credentials import clear_token, load_token, save_token
+from xaas_browser.pairing import parse_pairing
+from xaas_browser.remote.hub import RemoteHub
+from xaas_browser.rtdb_stream import ChildTracker, StreamClosed, stream_path
+
+logger = logging.getLogger(__name__)
+
+#: Commands older than this when they arrive (the agent was off) are acked without running.
+COMMAND_MAX_AGE_MS = 5 * 60 * 1000
+
+
+@dataclass(frozen=True)
+class AgentStatus:
+    #: `unpaired`, `connecting`, `online`, `offline` (XAAS unreachable, retrying) or `error`.
+    state: str
+    detail: str = ""
+
+
+class AgentRuntime:
+    def __init__(self) -> None:
+        self.settings = load_settings()
+        self.chrome = ChromeController(chrome_path=self.settings.chrome_path)
+        self.status = AgentStatus("connecting")
+        self.listeners: list[Callable[[AgentStatus], None]] = []
+        self._paired = asyncio.Event()
+        self._stopping = asyncio.Event()
+        self._session_task: asyncio.Task[None] | None = None
+        self._hub: RemoteHub | None = None
+
+    # -- state shown in the tray ---------------------------------------------------------------------------------
+
+    def _set_status(self, state: str, detail: str = "") -> None:
+        status = AgentStatus(state, detail)
+        if status == self.status:
+            return
+        self.status = status
+        logger.info("Status: %s %s", state, detail)
+        for listener in list(self.listeners):
+            with contextlib.suppress(Exception):
+                listener(status)
+
+    @property
+    def remote_sessions(self) -> int:
+        return self._hub.session_count if self._hub else 0
+
+    # -- main loop -------------------------------------------------------------------------------------------------
+
+    async def run(self) -> None:
+        failures = 0
+        while not self._stopping.is_set():
+            pairing, token = load_pairing(), load_token()
+            if not pairing or not token:
+                self._set_status("unpaired", "Paste a pairing code from XAAS")
+                self._paired.clear()
+                waiter = asyncio.create_task(self._paired.wait())
+                stopper = asyncio.create_task(self._stopping.wait())
+                await asyncio.wait({waiter, stopper}, return_when=asyncio.FIRST_COMPLETED)
+                waiter.cancel()
+                stopper.cancel()
+                continue
+            self._session_task = asyncio.create_task(self._run_paired(pairing, token))
+            try:
+                await self._session_task
+                failures = 0
+            except asyncio.CancelledError:
+                # Pairing again or unpairing restarts the session; shutting down ends the loop.
+                if self._stopping.is_set():
+                    break
+            except Unpaired:
+                logger.warning("XAAS no longer knows this device: back to pairing")
+                await self._forget()
+            except Exception as error:  # One broken part must not kill the agent (ExceptionGroup is an Exception).
+                failures += 1
+                logger.exception("The agent stopped unexpectedly; restarting")
+                self._set_status("error", str(error)[:200])
+                await asyncio.sleep(retry_delay(failures, cap=60))
+            finally:
+                self._session_task = None
+
+    async def _run_paired(self, pairing: Pairing, token: str) -> None:
+        self._set_status("connecting", pairing.base_url)
+        api = AgentApi(pairing.base_url, token)
+        self._hub = RemoteHub(self.chrome, headless=lambda: self.settings.headless, database_url=pairing.database_url, api=api)
+        try:
+            async with asyncio.TaskGroup() as group:
+                group.create_task(self._heartbeats(api, pairing))
+                group.create_task(self._commands(api, pairing))
+        except* Unpaired as errors:
+            raise Unpaired() from errors.exceptions[0]
+        finally:
+            hub, self._hub = self._hub, None
+            if hub is not None:
+                await hub.stop_all()
+            await api.close()
+
+    async def _heartbeats(self, api: AgentApi, pairing: Pairing) -> None:
+        interval = max(10, pairing.heartbeat_seconds)
+        attempt = 0
+        while True:
+            try:
+                await api.heartbeat(chrome_running=self.chrome.running, headless=self.chrome.headless if self.chrome.running else self.settings.headless, remote_sessions=self.remote_sessions)
+                attempt = 0
+                self._set_status("online", pairing.base_url)
+                await asyncio.sleep(interval)
+            except Unpaired:
+                raise
+            except (httpx.HTTPError, ApiError) as error:
+                self._set_status("offline", f"XAAS unreachable: {error}")
+                await asyncio.sleep(min(interval, retry_delay(attempt, cap=interval)))
+                attempt += 1
+
+    async def _commands(self, api: AgentApi, pairing: Pairing) -> None:
+        tracker = ChildTracker()
+        handled: set[str] = set()
+        attempt = 0
+        async with httpx.AsyncClient(follow_redirects=True) as client:
+            while True:
+                try:
+                    async for event in stream_path(client, pairing.database_url, f"{pairing.channel_path}/commands"):
+                        attempt = 0
+                        for command_id, record in tracker.apply(event):
+                            if command_id in handled:
+                                continue
+                            handled.add(command_id)
+                            asyncio.create_task(self._run_command(api, command_id, record))
+                except (httpx.HTTPError, StreamClosed) as error:
+                    logger.info("Command stream dropped (%s), reconnecting", error)
+                await asyncio.sleep(retry_delay(attempt, cap=30))
+                attempt += 1
+
+    async def _run_command(self, api: AgentApi, command_id: str, record: Any) -> None:
+        command = record.get("command") if isinstance(record, dict) else None
+        created_at = record.get("createdAt", 0) if isinstance(record, dict) else 0
+        kind = command.get("type") if isinstance(command, dict) else None
+        try:
+            if not kind:
+                logger.warning("Ignoring a malformed command %s", command_id)
+            elif time.time() * 1000 - created_at > COMMAND_MAX_AGE_MS:
+                logger.info("Skipping %s: it waited too long", kind)
+            elif kind == "remote.start" and self._hub:
+                await self._hub.start(command["sessionKey"], command.get("iceServers") or [], command.get("url"))
+            elif kind == "remote.stop" and self._hub:
+                await self._hub.stop(command["sessionKey"])
+            elif kind == "browser.restart":
+                await self.set_headless(bool(command.get("headless")), restart=True)
+            else:
+                logger.info("Ignoring a command this version does not know: %s", kind)
+        except Exception:
+            logger.exception("Command %s failed", kind)
+        finally:
+            with contextlib.suppress(Exception):
+                await api.ack(command_id)
+
+    # -- actions from the tray (run on the agent's loop) ---------------------------------------------------------
+
+    async def pair(self, text: str) -> str:
+        """Pairs with a code from XAAS; returns the device name it was paired as. Raises with a message for the person."""
+        code = parse_pairing(text)
+        try:
+            result = await api_client.pair(code.base_url, code.raw)
+        except ApiError as error:
+            raise RuntimeError(error.args[0] if error.status < 500 else f"XAAS answered {error.status}. Try again.") from error
+        except httpx.HTTPError as error:
+            raise RuntimeError(f"XAAS could not be reached at {code.base_url}.") from error
+        await self._stop_session()
+        save_token(result["token"])
+        save_pairing(Pairing(base_url=code.base_url, connection_id=result["connectionId"], database_url=result["databaseUrl"], channel_path=result["channelPath"], heartbeat_seconds=int(result.get("heartbeatSeconds", 30)), device_name=api_client.device_name()))
+        self._paired.set()
+        return api_client.device_name()
+
+    async def unpair(self) -> None:
+        await self._stop_session()
+        await self._forget()
+        self._paired.clear()
+
+    async def set_headless(self, headless: bool, *, restart: bool = False) -> None:
+        self.settings.headless = headless
+        save_settings(self.settings)
+        if restart or self.chrome.running:
+            if self._hub:
+                await self._hub.stop_all()
+            await self.chrome.restart(headless=headless)
+
+    async def restart_chrome(self) -> None:
+        await self.set_headless(self.settings.headless, restart=True)
+
+    async def shutdown(self) -> None:
+        self._stopping.set()
+        await self._stop_session()
+        await self.chrome.stop()
+
+    async def _stop_session(self) -> None:
+        task = self._session_task
+        if task is not None and not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+
+    async def _forget(self) -> None:
+        clear_token()
+        clear_pairing()
+        self._set_status("unpaired", "Paste a pairing code from XAAS")

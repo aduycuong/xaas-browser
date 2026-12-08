@@ -1,0 +1,35 @@
+[project]
+name = "xaas-browser"
+version = "0.1.0"
+description = "XAAS Browser: keeps a real Chrome on this computer and lets XAAS workflows use it (pairing, presence, remote control)"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  # 1.0 changed the Browser API (launch options, extensions); move to it with the task node milestone.
+  "browser-use>=0.13.6,<1.0",
+  "aiortc>=1.9",
+  "av>=12.0",
+  "httpx>=0.27",
+  "pydantic>=2.0",
+  "keyring>=25.0",
+  "pystray>=0.19",
+  "pillow>=10.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "pytest-asyncio>=0.23", "pyinstaller>=6.0"]
+
+[project.scripts]
+xaas-browser = "xaas_browser.main:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]

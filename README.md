@@ -1,0 +1,70 @@
+# XAAS Browser
+
+A small app that keeps a **real Google Chrome** on this computer (your fingerprint, your IP, your logins, in a
+profile of its own) and lets **XAAS** use it: XAAS sees whether it is online, and you can control it from XAAS
+(Remote control) to sign in to sites or do something by hand. Workflow nodes that run tasks in it come later
+(XAAS milestone 38).
+
+The app **opens no port**. It connects out to XAAS:
+
+- it **reads** XAAS's Firebase Realtime Database over REST streaming (Server-Sent Events, no sign-in: it reads only
+  paths under keys it was given when pairing) to get commands and the viewer's answer;
+- it **writes** through `https://<xaas>/api/browser-agent/*` with its device token (heartbeat, ack, its WebRTC offer).
+
+## Use
+
+1. In XAAS: **Connections → New → Browser → Create pairing code**. It looks like `K7P2-9QXM@xaas.example.com`.
+2. Start the app (tray icon "B"), choose **Pair with XAAS…** and paste the code. One code, once, for 10 minutes.
+3. The card in XAAS turns **Online**. **Remote control** shows this Chrome; sign in to your sites there.
+
+The app sends a heartbeat every 30 s; XAAS shows it offline after 90 s without one. It reconnects by itself after a
+network drop or a sleep. If the connection is removed or paired again in XAAS, the app gets a 401 and goes back to
+**Not paired**.
+
+Tray menu: status, **Pair with XAAS…**, **Headless (no window)**, **Restart Chrome**, **Open data folder**,
+**Open logs**, **Unpair**, **Quit**. Remote control works in headless mode too (the picture comes from Chrome's
+screencast).
+
+## Files
+
+| What | Where |
+| --- | --- |
+| Device token | OS keyring (Windows Credential Manager: `xaas-browser` / `device-token`) |
+| Pairing (XAAS address, channel, database URL) | `%LOCALAPPDATA%\XaasBrowser\pairing.json` |
+| Settings (`headless`, `chrome_path`) | `%LOCALAPPDATA%\XaasBrowser\settings.json` |
+| Chrome profile | `%LOCALAPPDATA%\XaasBrowser\chrome-profile` |
+| Logs | `%LOCALAPPDATA%\XaasBrowser\logs\agent.log` |
+
+`XAAS_BROWSER_HOME` moves all of it (tests, or two agents on one machine; the keyring entry is shared).
+
+## Develop
+
+```powershell
+py -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+.\.venv\Scripts\python.exe -m pytest
+.\.venv\Scripts\python.exe -m xaas_browser --console              # no tray, logs to the console
+.\.venv\Scripts\python.exe -m xaas_browser --console --pair K7P2-9QXM@localhost:3000
+```
+
+`--unpair` forgets the pairing and exits. A code whose host is `localhost` or `127.0.0.1` uses http, any other https.
+
+## Build
+
+```powershell
+.\build.ps1   # dist\XaasBrowser\XaasBrowser.exe (PyInstaller, one folder, no console window)
+```
+
+## Layout
+
+| Module | Does |
+| --- | --- |
+| `agent.py` | Life of the agent: pairing, heartbeats, the command stream, reconnects (backoff with jitter), 401 → unpaired |
+| `pairing.py`, `api_client.py` | Pairing code, calls to `/api/browser-agent/*` |
+| `rtdb_stream.py` | Realtime Database REST streaming (SSE) and the command list it keeps |
+| `chrome.py` | Finds Google Chrome, starts / stops / restarts it (browser-use, `keep_alive`, no extensions) |
+| `remote/` | Remote control: CDP screencast → aiortc video track (shared by viewers), data channel `control` → CDP input (ported from `boxx-browser-use`) |
+| `ui/` | Tray (pystray) and the pairing window (tkinter) |
+
+Commands (`browserChannels/{key}/commands`): `remote.start { sessionKey, iceServers, url? }`, `remote.stop { sessionKey }`,
+`browser.restart { headless }`. Unknown types are acked and ignored, commands older than 5 minutes are acked without running.
