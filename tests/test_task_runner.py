@@ -1,5 +1,6 @@
 import asyncio
 import base64
+from types import SimpleNamespace
 
 from xaas_browser.api_client import ApiError
 from xaas_browser.tasks import runner as runner_module
@@ -49,6 +50,8 @@ class FakeBrowser:
 class FakeHistory:
     def __init__(self, *, done=True, success=True, final='{"heading": "Example Domain"}', urls=("about:blank", "https://example.com/", "https://example.com/"), steps=2, errors=()):
         self._done, self._success, self._final, self._urls, self._steps, self._errors = done, success, final, list(urls), steps, list(errors)
+        # As browser-use records it: the page it opened itself (no model output), then one item per model step.
+        self.history = [SimpleNamespace(model_output=None)] + [SimpleNamespace(model_output=object()) for _ in range(steps)]
 
     def final_result(self):
         return self._final
@@ -193,3 +196,42 @@ def test_actions_are_described_short():
         click: Click | None = None
 
     assert runner_module.describe_action(Action(click=Click(index=12))) == "click index=12"
+
+
+def test_claude_client_falls_back_to_auto_tool_choice(monkeypatch):
+    # Sonnet 5.5 answers 400 to a forced tool_choice: the client asks again with `auto` and stays on it.
+    from browser_use.llm import ChatAnthropic
+    from browser_use.llm.exceptions import ModelProviderError
+
+    calls = []
+
+    async def fake_ainvoke(self, messages, output_format=None, **kwargs):
+        calls.append(self._requires_auto_tool_choice())
+        if not self._requires_auto_tool_choice():
+            raise ModelProviderError(message="tool_choice: type \"tool\" and \"any\" are not supported for this model.", status_code=400)
+        return "answer"
+
+    monkeypatch.setattr(ChatAnthropic, "ainvoke", fake_ainvoke)
+    llm = runner_module.make_llm({"kind": "anthropic", "model": "claude-sonnet-5-5", "token": "xbt_test", "baseUrl": "https://xaas.example/api/browser-agent/llm/key"})
+    assert llm.base_url == "https://xaas.example/api/browser-agent/llm/key"
+    assert asyncio.run(llm.ainvoke([], dict)) == "answer"
+    assert asyncio.run(llm.ainvoke([], dict)) == "answer"
+    assert calls == [False, True, True]
+
+
+def test_claude_client_keeps_other_errors(monkeypatch):
+    from browser_use.llm import ChatAnthropic
+    from browser_use.llm.exceptions import ModelProviderError
+
+    async def fake_ainvoke(self, messages, output_format=None, **kwargs):
+        raise ModelProviderError(message="overloaded", status_code=529)
+
+    monkeypatch.setattr(ChatAnthropic, "ainvoke", fake_ainvoke)
+    llm = runner_module.make_llm({"kind": "anthropic", "model": "claude-haiku-5-5", "token": "t", "baseUrl": "https://x"})
+    try:
+        asyncio.run(llm.ainvoke([], dict))
+    except ModelProviderError:
+        pass
+    else:
+        raise AssertionError("expected the error")
+    assert llm._requires_auto_tool_choice() is False

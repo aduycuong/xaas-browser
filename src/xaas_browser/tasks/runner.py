@@ -154,7 +154,8 @@ def result_of(history: Any, output: OutputModel | None) -> dict[str, Any]:
     """What XAAS gets from the agent's history: done and successful, the answer, the pages, the steps."""
     final = history.final_result()
     success = bool(history.is_done()) and history.is_successful() is True
-    steps = history.number_of_steps()
+    # Steps the model took: browser-use also records the page it opens itself from the task (no model call).
+    steps = sum(1 for item in getattr(history, "history", []) if getattr(item, "model_output", None) is not None)
     text = final or ""
     if not history.is_done():
         errors = [error for error in history.errors() if error]
@@ -182,15 +183,43 @@ async def screenshot_of(browser: Any) -> str | None:
     return encoded if len(encoded) <= SCREENSHOT_MAX_BASE64 else None
 
 
+def claude_client() -> type:
+    """browser-use's ChatAnthropic that falls back to `tool_choice: auto` for a model that refuses a forced tool.
+
+    browser-use forces its answer tool (answers right the first time) unless it knows the model needs `auto`; Sonnet 5.5
+    answers 400 to a forced tool and browser-use does not know it. The first such refusal switches this client to `auto`
+    (browser-use then also reads an answer given as text) and asks again.
+    """
+    from browser_use.llm import ChatAnthropic
+    from browser_use.llm.exceptions import ModelProviderError
+
+    class FallbackChatAnthropic(ChatAnthropic):
+        auto_tool_choice: bool = False
+
+        def _requires_auto_tool_choice(self) -> bool:
+            return self.auto_tool_choice or super()._requires_auto_tool_choice()
+
+        async def ainvoke(self, messages: Any, output_format: Any = None, **kwargs: Any) -> Any:
+            try:
+                return await super().ainvoke(messages, output_format, **kwargs)
+            except ModelProviderError as error:
+                if output_format is None or self._requires_auto_tool_choice() or "tool_choice" not in str(error.message):
+                    raise
+                logger.info("%s refuses a forced tool: asking with tool_choice auto", self.model)
+                self.auto_tool_choice = True
+                return await super().ainvoke(messages, output_format, **kwargs)
+
+    return FallbackChatAnthropic
+
+
 def make_llm(llm: dict[str, Any]) -> Any:
     """browser-use's client for the task's model, pointed at the XAAS proxy with the task's token as its key."""
     if llm["kind"] == "anthropic":
-        from browser_use.llm import ChatAnthropic
-
-        return ChatAnthropic(model=llm["model"], api_key=llm["token"], base_url=llm["baseUrl"], max_retries=2, timeout=180.0)
+        return claude_client()(model=llm["model"], api_key=llm["token"], base_url=llm["baseUrl"], max_retries=2, timeout=180.0)
     from browser_use.llm import ChatOpenAI
 
-    return ChatOpenAI(model=llm["model"], api_key=llm["token"], base_url=llm["baseUrl"], max_retries=2, timeout=180.0)
+    # GPT-6 models take only their default temperature (400 to browser-use's 0.2) and no frequency_penalty.
+    return ChatOpenAI(model=llm["model"], api_key=llm["token"], base_url=llm["baseUrl"], max_retries=2, timeout=180.0, temperature=None, frequency_penalty=None)
 
 
 def describe_action(action: Any) -> str:
@@ -226,8 +255,13 @@ async def run_browser_use(*, view: dict[str, Any], browser: Any, output: OutputM
         register_should_stop_callback=stop_callback,
         # Each extra model call costs the workspace: no judge of the answer.
         use_judge=False,
+        # No written-out reasoning in each answer: Claude 5.5 models refuse a request for it (reasoning_extraction),
+        # and it costs output tokens. The step's goal still says what the agent is doing.
+        use_thinking=False,
         # The app owns the process: Ctrl+C is not the agent's.
         enable_signal_handler=False,
         calculate_cost=False,
+        # The start URL is already open; without one, browser-use opens a URL it finds in the task.
+        directly_open_url=not view.get("startUrl"),
     )
     return await agent.run(max_steps=int(view["maxSteps"]))

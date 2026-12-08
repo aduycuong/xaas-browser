@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import logging
 import logging.handlers
 import signal
@@ -17,6 +18,9 @@ from xaas_browser.config import logs_dir
 def _setup_logging(console: bool) -> None:
     handlers: list[logging.Handler] = [logging.handlers.RotatingFileHandler(logs_dir() / "agent.log", maxBytes=2_000_000, backupCount=3, encoding="utf-8")]
     if console:
+        # A Windows console (or a redirect) may be cp1252: browser-use logs emoji, which must not raise.
+        with contextlib.suppress(AttributeError, ValueError):
+            sys.stdout.reconfigure(errors="replace")
         handlers.append(logging.StreamHandler(sys.stdout))
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s", handlers=handlers)
     # browser-use and aiortc are chatty at INFO.
