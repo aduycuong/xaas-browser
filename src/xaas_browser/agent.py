@@ -24,6 +24,7 @@ from xaas_browser.credentials import clear_token, load_token, save_token
 from xaas_browser.pairing import parse_pairing
 from xaas_browser.remote.hub import RemoteHub
 from xaas_browser.rtdb_stream import ChildTracker, StreamClosed, stream_path
+from xaas_browser.tasks.runner import TaskRunner, TaskState
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +49,7 @@ class AgentRuntime:
         self._stopping = asyncio.Event()
         self._session_task: asyncio.Task[None] | None = None
         self._hub: RemoteHub | None = None
+        self._tasks: TaskRunner | None = None
         #: Set to send the next heartbeat now (Chrome closed or restarted), not at the end of the interval.
         self._heartbeat_now = asyncio.Event()
         self.chrome.on_closed.append(self._chrome_closed)
@@ -63,6 +65,16 @@ class AgentRuntime:
         for listener in list(self.listeners):
             with contextlib.suppress(Exception):
                 listener(status)
+
+    @property
+    def running_task(self) -> TaskState | None:
+        """The browser task running now, if any (the tray shows it)."""
+        return self._tasks.current if self._tasks else None
+
+    def _task_changed(self, _state: TaskState | None) -> None:
+        for listener in list(self.listeners):
+            with contextlib.suppress(Exception):
+                listener(self.status)
 
     @property
     def remote_sessions(self) -> int:
@@ -106,13 +118,16 @@ class AgentRuntime:
         self._set_status("connecting", pairing.base_url)
         api = AgentApi(pairing.base_url, token)
         self._hub = RemoteHub(self.chrome, headless=lambda: self.settings.headless, database_url=pairing.database_url, api=api)
+        self._tasks = TaskRunner(api, browser=lambda: self.chrome.ensure_started(headless=self.settings.headless), on_change=self._task_changed)
         try:
             async with asyncio.TaskGroup() as group:
                 group.create_task(self._heartbeats(api, pairing))
                 group.create_task(self._commands(api, pairing))
+                group.create_task(self._tasks.run())
         except* Unpaired as errors:
             raise Unpaired() from errors.exceptions[0]
         finally:
+            self._tasks = None
             hub, self._hub = self._hub, None
             if hub is not None:
                 await hub.stop_all()
@@ -162,12 +177,17 @@ class AgentRuntime:
         try:
             if not kind:
                 logger.warning("Ignoring a malformed command %s", command_id)
-            elif time.time() * 1000 - created_at > COMMAND_MAX_AGE_MS:
+            # An old task command still goes through: XAAS says (410) whether the task is still to run.
+            elif time.time() * 1000 - created_at > COMMAND_MAX_AGE_MS and not kind.startswith("browser.task"):
                 logger.info("Skipping %s: it waited too long", kind)
             elif kind == "remote.start" and self._hub:
                 await self._hub.start(command["sessionKey"], command.get("iceServers") or [], command.get("url"))
             elif kind == "remote.stop" and self._hub:
                 await self._hub.stop(command["sessionKey"])
+            elif kind == "browser.task" and self._tasks:
+                self._tasks.submit(str(command["taskKey"]))
+            elif kind == "browser.task.stop" and self._tasks:
+                self._tasks.stop(str(command["taskKey"]))
             elif kind == "browser.restart":
                 await self.set_headless(bool(command.get("headless")), restart=True)
             else:

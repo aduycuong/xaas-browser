@@ -28,6 +28,16 @@ Tray menu: status, **Pair with XAAS…**, **Headless (no window)**, **Restart Ch
 **Open logs**, **Unpair**, **Quit**. Remote control works in headless mode too (the picture comes from Chrome's
 screencast).
 
+## Browser tasks
+
+A workflow node **Browser task** (`browser.task`) has the app do a task in words on this Chrome, with browser-use.
+The app runs one task at a time (others wait), and the tray shows **Running task: …**. It holds no API key: the
+model is called through XAAS (`/api/browser-agent/llm/<task>/v1/…`) with a token of that task only, and XAAS counts
+the tokens. Each step is shown live in XAAS (Run detail → Browser task), where **Stop** ends the task at its next step
+and **Remote control** shows what the agent does (sign in for it there when a page asks; the agent never types
+passwords). At the end the app sends the answer (text, and JSON when the node gave an `output_schema`), the pages
+visited and a last screenshot.
+
 ## Files
 
 | What | Where |
@@ -66,8 +76,11 @@ py -m venv .venv
 | `pairing.py`, `api_client.py` | Pairing code, calls to `/api/browser-agent/*` |
 | `rtdb_stream.py` | Realtime Database REST streaming (SSE) and the command list it keeps |
 | `chrome.py` | Finds Google Chrome, starts / stops / restarts it (browser-use, `keep_alive`, no extensions) |
+| `tasks/` | Browser tasks: the queue and browser-use's agent (`runner.py`), the node's `output_schema` as a pydantic model (`schema_model.py`) |
 | `remote/` | Remote control: CDP screencast → aiortc video track (shared by viewers), data channel `control` → CDP input (ported from `boxx-browser-use`) |
 | `ui/` | Tray (pystray) and the pairing window (tkinter) |
 
 Commands (`browserChannels/{key}/commands`): `remote.start { sessionKey, iceServers, url? }`, `remote.stop { sessionKey }`,
-`browser.restart { headless }`. Unknown types are acked and ignored, commands older than 5 minutes are acked without running.
+`browser.restart { headless }`, `browser.task { taskKey }`, `browser.task.stop { taskKey }`. Unknown types are acked and
+ignored; commands older than 5 minutes are acked without running, except task commands (XAAS answers 410 for a task
+that ended).

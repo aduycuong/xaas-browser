@@ -90,3 +90,21 @@ class AgentApi:
         if error is not None:
             body["error"] = error[:2000]
         await self._post("/api/browser-agent/session", body)
+
+    async def get_task(self, task_key: str) -> dict[str, Any]:
+        """The task XAAS told this device about: `{taskKey, task, startUrl, outputSchema, maxSteps, llm}`. A new proxy
+        token each time (`llm.token`). 410 when it ended or is not this device's."""
+        return await self._post("/api/browser-agent/task", {"taskKey": task_key})
+
+    async def task_step(self, task_key: str, *, n: int, goal: str, actions: list[str], url: str) -> None:
+        await self._post("/api/browser-agent/task-step", {"taskKey": task_key, "step": {"n": n, "goal": goal[:2000], "actions": [action[:500] for action in actions[:20]], "url": url[:2000]}})
+
+    async def task_result(self, task_key: str, result: dict[str, Any]) -> dict[str, Any]:
+        """The end of a task: `{success, text, json?, urls, steps, error?, screenshot?}`. `{ended: false}` when XAAS had
+        already ended it (Stop, expiry)."""
+        response = await self._client.post("/api/browser-agent/task-result", json={"taskKey": task_key, **result}, timeout=httpx.Timeout(60.0, connect=10.0))
+        if response.status_code == 401:
+            raise Unpaired()
+        if response.status_code != 200:
+            raise _error(response)
+        return response.json()

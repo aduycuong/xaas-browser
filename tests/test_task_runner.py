@@ -1,0 +1,195 @@
+import asyncio
+import base64
+
+from xaas_browser.api_client import ApiError
+from xaas_browser.tasks import runner as runner_module
+from xaas_browser.tasks.runner import TaskRunner, result_of
+
+VIEW = {
+    "taskKey": "k" * 24,
+    "task": "Open example.com and return the heading",
+    "startUrl": "https://example.com",
+    "outputSchema": {"type": "object", "properties": {"heading": {"type": "string"}}, "required": ["heading"]},
+    "maxSteps": 5,
+    "llm": {"kind": "anthropic", "model": "claude-sonnet-5-5", "baseUrl": "https://xaas.test/api/browser-agent/llm/k", "token": "xbt_x"},
+}
+
+
+class FakeApi:
+    def __init__(self, view=VIEW, task_error=None):
+        self.view = view
+        self.task_error = task_error
+        self.steps = []
+        self.results = []
+
+    async def get_task(self, task_key):
+        if self.task_error:
+            raise self.task_error
+        return self.view
+
+    async def task_step(self, task_key, *, n, goal, actions, url):
+        self.steps.append((n, goal, actions, url))
+
+    async def task_result(self, task_key, result):
+        self.results.append(result)
+        return {"ok": True, "ended": True}
+
+
+class FakeBrowser:
+    def __init__(self):
+        self.visited = []
+
+    async def navigate_to(self, url):
+        self.visited.append(url)
+
+    async def take_screenshot(self, **_options):
+        return b"\xff\xd8jpeg"
+
+
+class FakeHistory:
+    def __init__(self, *, done=True, success=True, final='{"heading": "Example Domain"}', urls=("about:blank", "https://example.com/", "https://example.com/"), steps=2, errors=()):
+        self._done, self._success, self._final, self._urls, self._steps, self._errors = done, success, final, list(urls), steps, list(errors)
+
+    def final_result(self):
+        return self._final
+
+    def is_done(self):
+        return self._done
+
+    def is_successful(self):
+        return self._success if self._done else None
+
+    def number_of_steps(self):
+        return self._steps
+
+    def urls(self):
+        return self._urls
+
+    def errors(self):
+        return self._errors
+
+
+def make_runner(api, agent):
+    browser = FakeBrowser()
+
+    async def get_browser():
+        return browser
+
+    return TaskRunner(api, browser=get_browser, run_agent=agent), browser
+
+
+async def test_a_task_runs_reports_its_steps_and_its_answer():
+    api = FakeApi()
+
+    async def agent(*, view, browser, output, on_step, should_stop):
+        await on_step(1, "Open the page", ["navigate url=https://example.com"], "https://example.com/")
+        return FakeHistory()
+
+    runner, browser = make_runner(api, agent)
+    await runner.run_one(VIEW["taskKey"])
+    assert browser.visited == ["https://example.com"]
+    assert api.steps == [(1, "Open the page", ["navigate url=https://example.com"], "https://example.com/")]
+    [result] = api.results
+    assert result["success"] is True
+    assert result["json"] == {"heading": "Example Domain"}
+    assert result["urls"] == ["https://example.com/"]
+    assert result["steps"] == 2
+    assert base64.b64decode(result["screenshot"]) == b"\xff\xd8jpeg"
+
+
+async def test_a_task_not_done_says_why():
+    result = result_of(FakeHistory(done=False, final=None, steps=5, errors=(None, "Element not found")), None)
+    assert result["success"] is False
+    assert "not done in 5 steps" in result["text"]
+    assert "Element not found" in result["text"]
+    assert "json" not in result
+
+
+async def test_a_stopped_task_reports_nothing():
+    api = FakeApi()
+    runner, _ = make_runner(api, None)
+
+    async def agent(*, view, browser, output, on_step, should_stop):
+        runner.stop(VIEW["taskKey"])
+        assert should_stop() is True
+        return FakeHistory(done=False)
+
+    runner.run_agent = agent
+    await runner.run_one(VIEW["taskKey"])
+    assert api.results == []
+
+
+async def test_an_agent_error_is_reported_as_the_task_error():
+    api = FakeApi()
+
+    async def agent(**_kwargs):
+        raise RuntimeError("The model could not be reached.")
+
+    runner, _ = make_runner(api, agent)
+    await runner.run_one(VIEW["taskKey"])
+    [result] = api.results
+    assert result["error"] == {"code": "AGENT_ERROR", "message": "The model could not be reached."}
+    assert result["success"] is False
+
+
+async def test_a_schema_the_agent_cannot_follow_fails_before_running():
+    api = FakeApi(view={**VIEW, "outputSchema": {"type": "object", "properties": {"a": {"anyOf": [{"type": "string"}]}}}})
+    ran = []
+
+    async def agent(**_kwargs):
+        ran.append(True)
+
+    runner, _ = make_runner(api, agent)
+    await runner.run_one(VIEW["taskKey"])
+    assert ran == []
+    assert api.results[0]["error"]["code"] == "SCHEMA_UNSUPPORTED"
+
+
+async def test_an_ended_task_is_not_run():
+    api = FakeApi(task_error=ApiError(410, "This task ended."))
+    ran = []
+
+    async def agent(**_kwargs):
+        ran.append(True)
+
+    runner, _ = make_runner(api, agent)
+    await runner.run_one(VIEW["taskKey"])
+    assert ran == [] and api.results == []
+
+
+async def test_tasks_run_one_at_a_time_and_a_queued_one_can_be_dropped():
+    api = FakeApi()
+    started = []
+    release = asyncio.Event()
+
+    async def agent(*, view, **_kwargs):
+        started.append(view["taskKey"])
+        await release.wait()
+        return FakeHistory()
+
+    runner, _ = make_runner(api, agent)
+    worker = asyncio.create_task(runner.run())
+    runner.submit("first")
+    runner.submit("first")
+    runner.submit("second")
+    runner.submit("third")
+    await asyncio.sleep(0.05)
+    assert len(started) == 1 and runner.current is not None and runner.current.key == "first"
+    runner.stop("second")
+    release.set()
+    await asyncio.sleep(0.05)
+    assert len(started) == 2
+    assert [result["success"] for result in api.results] == [True, True]
+    worker.cancel()
+
+
+def test_actions_are_described_short():
+    from pydantic import BaseModel
+
+    class Click(BaseModel):
+        index: int
+
+    class Action(BaseModel):
+        click: Click | None = None
+
+    assert runner_module.describe_action(Action(click=Click(index=12))) == "click index=12"

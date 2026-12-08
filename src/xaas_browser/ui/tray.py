@@ -62,6 +62,7 @@ def run_tray(runtime: AgentRuntime, loop: asyncio.AbstractEventLoop, on_quit: Ca
     menu = pystray.Menu(
         pystray.MenuItem(status_text, None, enabled=False),
         pystray.MenuItem(lambda _item: runtime.status.detail[:60] or " ", None, enabled=False),
+        pystray.MenuItem(lambda _item: f"Running task: {task.task[:50]}" if (task := runtime.running_task) else "No task running", None, enabled=False),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("Pair with XAAS…", pair, default=True),
         pystray.MenuItem("Headless (no window)", lambda: call(runtime.set_headless(not runtime.settings.headless)), checked=lambda _item: runtime.settings.headless),
