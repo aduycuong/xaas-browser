@@ -7,7 +7,6 @@ import logging
 import os
 import subprocess
 import sys
-import threading
 from collections.abc import Callable
 
 import pystray
@@ -16,7 +15,7 @@ from PIL import Image, ImageDraw
 from xaas_browser.agent import AgentRuntime, AgentStatus
 from xaas_browser.config import data_dir, logs_dir
 from xaas_browser.ui.logo import app_logo
-from xaas_browser.ui.pair_window import open_pair_window, run_on_loop
+from xaas_browser.ui.pair_window import PairWindow, run_on_loop
 
 logger = logging.getLogger(__name__)
 
@@ -44,8 +43,10 @@ def run_tray(runtime: AgentRuntime, loop: asyncio.AbstractEventLoop, on_quit: Ca
     def call(coroutine) -> None:  # type: ignore[no-untyped-def]
         asyncio.run_coroutine_threadsafe(coroutine, loop)
 
+    pair_window = PairWindow(run_on_loop(loop, runtime.pair))
+
     def pair(_icon: pystray.Icon, _item: pystray.MenuItem) -> None:
-        threading.Thread(target=open_pair_window, args=(run_on_loop(loop, runtime.pair),), daemon=True).start()
+        pair_window.open()
 
     def status_text(_item: pystray.MenuItem) -> str:
         status = runtime.status

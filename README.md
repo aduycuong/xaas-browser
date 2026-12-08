@@ -64,9 +64,23 @@ py -m venv .venv
 
 ## Build
 
+PyInstaller builds only for the system it runs on:
+
 ```powershell
-.\build.ps1   # dist\XaasBrowser\XaasBrowser.exe (PyInstaller, one folder, no console window)
+.\.venv\Scripts\python.exe build.py   # Windows: dist\XaasBrowser\XaasBrowser.exe + dist\XaasBrowser-<version>-windows-x64.zip
 ```
+
+```sh
+.venv/bin/python build.py              # macOS: dist/XaasBrowser.app (menu bar only) + dist/XaasBrowser-<version>-macos-arm64.zip
+```
+
+GitHub Actions (`.github/workflows/build.yml`) tests and builds both on every push to `master` and pull request (the
+zips are artifacts of the run); a tag `v*` also makes a release with them. The macOS app is signed ad hoc only, not
+with a Developer ID and not notarized: the first time, open it with right click > Open (or
+`xattr -dr com.apple.quarantine XaasBrowser.app`).
+
+The pair window runs in a process of its own (`multiprocessing`, spawn): Tk, and on macOS every window, needs the main
+thread, which the tray holds.
 
 ## Layout
 
