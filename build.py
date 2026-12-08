@@ -1,7 +1,7 @@
 """Builds the app with PyInstaller (one folder, no console window), on the system it runs on (no cross builds):
 
-- Windows: dist/XaasBrowser/XaasBrowser.exe, zipped as dist/XaasBrowser-<version>-windows-<arch>.zip
-- macOS: dist/XaasBrowser.app (menu bar only, no Dock icon), zipped as dist/XaasBrowser-<version>-macos-<arch>.zip
+- Windows: dist/XaasBrowser/XaasBrowser.exe, zipped as dist/XaasBrowser-windows-<arch>.zip
+- macOS: dist/XaasBrowser.app (menu bar only, no Dock icon), zipped as dist/XaasBrowser-macos-<arch>.zip
 
 Run with the venv's Python: `python build.py`. On macOS, signing and notarizing come from the environment:
 
@@ -77,7 +77,7 @@ def main() -> None:
         # A menu bar app: no Dock icon, no app menu.
         info.update({"LSUIElement": True, "CFBundleShortVersionString": __version__, "CFBundleVersion": __version__, "CFBundleDisplayName": "XAAS Browser"})
         info_path.write_bytes(plistlib.dumps(info))
-        archive = DIST / f"{NAME}-{__version__}-macos-{arch}.zip"
+        archive = DIST / f"{NAME}-macos-{arch}.zip"
         archive.unlink(missing_ok=True)
         # Info.plist changed after PyInstaller signed the bundle: sign the bundle again, or macOS calls it damaged.
         if identity:
@@ -88,7 +88,7 @@ def main() -> None:
             run("codesign", "--force", "--deep", "--sign", "-", app)
         run("ditto", "-c", "-k", "--keepParent", app, archive)
     else:
-        archive = DIST / f"{NAME}-{__version__}-windows-{arch}.zip"
+        archive = DIST / f"{NAME}-windows-{arch}.zip"
         archive.unlink(missing_ok=True)
         shutil.make_archive(str(archive.with_suffix("")), "zip", DIST, NAME)
     print(f"Built {archive}", flush=True)
