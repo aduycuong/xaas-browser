@@ -1,7 +1,9 @@
 """Builds the app with PyInstaller (one folder, no console window), on the system it runs on (no cross builds):
 
-- Windows: dist/XaasBrowser/XaasBrowser.exe, zipped as dist/XaasBrowser-windows-<arch>.zip
-- macOS: dist/XaasBrowser.app (menu bar only, no Dock icon), zipped as dist/XaasBrowser-macos-<arch>.zip
+- Windows: dist/XaasBrowser/XaasBrowser.exe, and the installer dist/XaasBrowser-Setup.exe (Inno Setup 6:
+  installer/windows.iss; its compiler ISCC.exe from INNO_SETUP_COMPILER, the PATH or where it installs)
+- macOS: dist/XaasBrowser.app (menu bar only, no Dock icon), and dist/XaasBrowser.dmg (the app and a link to
+  Applications, to drag it there)
 
 Run with the venv's Python: `python build.py`. On macOS, signing and notarizing come from the environment:
 
@@ -10,7 +12,7 @@ Run with the venv's Python: `python build.py`. On macOS, signing and notarizing 
   with right click > Open the first time.
 - Notarizing (only with an identity), either an App Store Connect API key (NOTARY_KEY_PATH to the .p8, NOTARY_KEY_ID,
   NOTARY_ISSUER_ID) or an Apple ID (NOTARY_APPLE_ID, NOTARY_PASSWORD: an app-specific password, NOTARY_TEAM_ID). The
-  ticket is stapled to the app before it is zipped, so it opens offline too.
+  app and the disk image are both notarized and stapled, so they open offline too.
 """
 
 import json
@@ -49,7 +51,6 @@ def main() -> None:
     if system not in ("Windows", "Darwin"):
         sys.exit(f"Builds are made on Windows or macOS, not {system}.")
     mac = system == "Darwin"
-    arch = {"amd64": "x64", "x86_64": "x64", "arm64": "arm64", "aarch64": "arm64"}.get(platform.machine().lower(), platform.machine().lower())
 
     icon = ROOT / "build" / ("xaas-browser.icns" if mac else "xaas-browser.ico")
     icon.parent.mkdir(parents=True, exist_ok=True)
@@ -77,21 +78,46 @@ def main() -> None:
         # A menu bar app: no Dock icon, no app menu.
         info.update({"LSUIElement": True, "CFBundleShortVersionString": __version__, "CFBundleVersion": __version__, "CFBundleDisplayName": "XAAS Browser"})
         info_path.write_bytes(plistlib.dumps(info))
-        archive = DIST / f"{NAME}-macos-{arch}.zip"
-        archive.unlink(missing_ok=True)
         # Info.plist changed after PyInstaller signed the bundle: sign the bundle again, or macOS calls it damaged.
         if identity:
             run("codesign", "--force", "--options", "runtime", "--timestamp", "--entitlements", entitlements, "--sign", identity, app)
             run("codesign", "--verify", "--deep", "--strict", "--verbose=2", app)
-            notarize(app, archive)
+            notarize(app)
         else:
             run("codesign", "--force", "--deep", "--sign", "-", app)
-        run("ditto", "-c", "-k", "--keepParent", app, archive)
+        output = disk_image(app, identity)
     else:
-        archive = DIST / f"{NAME}-windows-{arch}.zip"
-        archive.unlink(missing_ok=True)
-        shutil.make_archive(str(archive.with_suffix("")), "zip", DIST, NAME)
-    print(f"Built {archive}", flush=True)
+        output = installer(__version__)
+    print(f"Built {output}", flush=True)
+
+
+def disk_image(app: Path, identity: str) -> Path:
+    """dist/XaasBrowser.dmg: the app beside a link to Applications. Signed and notarized when the app is."""
+    staging = ROOT / "build" / "dmg"
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True)
+    run("ditto", app, staging / app.name)
+    (staging / "Applications").symlink_to("/Applications")
+    image = DIST / f"{NAME}.dmg"
+    image.unlink(missing_ok=True)
+    run("hdiutil", "create", "-volname", "XAAS Browser", "-srcfolder", staging, "-ov", "-format", "UDZO", image)
+    if identity:
+        run("codesign", "--force", "--timestamp", "--sign", identity, image)
+        notarize(image)
+    return image
+
+
+def installer(version: str) -> Path:
+    """dist/XaasBrowser-Setup.exe from dist/XaasBrowser, with Inno Setup's compiler."""
+    candidates = [os.environ.get("INNO_SETUP_COMPILER", ""), shutil.which("iscc") or ""]
+    candidates += [str(Path(os.environ.get(root, "")) / "Inno Setup 6" / "ISCC.exe") for root in ("PROGRAMFILES(X86)", "PROGRAMFILES", "LOCALAPPDATA")]
+    compiler = next((path for path in candidates if path and Path(path).is_file()), None)
+    if compiler is None:
+        sys.exit("Inno Setup 6 is not installed (https://jrsoftware.org/isinfo.php), or set INNO_SETUP_COMPILER to its ISCC.exe.")
+    setup = DIST / f"{NAME}-Setup.exe"
+    setup.unlink(missing_ok=True)
+    run(compiler, f"/DAppVersion={version}", f"/DSourceDir={DIST / NAME}", f"/DOutputDir={DIST}", ROOT / "installer" / "windows.iss")
+    return setup
 
 
 def notary_credentials() -> list[str] | None:
@@ -103,15 +129,21 @@ def notary_credentials() -> list[str] | None:
     return None
 
 
-def notarize(app: Path, archive: Path) -> None:
-    """Sends the app to Apple's notary service, waits for it, and staples the ticket. Skipped without credentials."""
+def notarize(path: Path) -> None:
+    """Sends the app or the disk image to Apple's notary service, waits for it, and staples the ticket. Skipped without
+    credentials."""
     credentials = notary_credentials()
     if credentials is None:
         print("Not notarized: no notary credentials in the environment.", flush=True)
         return
-    run("ditto", "-c", "-k", "--keepParent", app, archive)
-    print("+ xcrun notarytool submit", archive.name, "--wait", flush=True)
-    submitted = subprocess.run(["xcrun", "notarytool", "submit", str(archive), *credentials, "--wait", "--output-format", "json"], cwd=ROOT, capture_output=True, text=True)
+    upload = path
+    if path.suffix == ".app":
+        # The notary service takes a zip, a disk image or a package, not a folder.
+        upload = ROOT / "build" / f"{path.stem}-notarize.zip"
+        upload.unlink(missing_ok=True)
+        run("ditto", "-c", "-k", "--keepParent", path, upload)
+    print("+ xcrun notarytool submit", upload.name, "--wait", flush=True)
+    submitted = subprocess.run(["xcrun", "notarytool", "submit", str(upload), *credentials, "--wait", "--output-format", "json"], cwd=ROOT, capture_output=True, text=True)
     print(submitted.stdout, submitted.stderr, flush=True)
     result: dict[str, str] = {}
     try:
@@ -123,9 +155,10 @@ def notarize(app: Path, archive: Path) -> None:
             # Apple's log says which file was refused and why.
             subprocess.run(["xcrun", "notarytool", "log", result["id"], *credentials], cwd=ROOT)
         sys.exit(f"Notarization failed: {result.get('status') or submitted.returncode}")
-    archive.unlink()
-    run("xcrun", "stapler", "staple", app)
-    run("xcrun", "stapler", "validate", app)
+    if upload != path:
+        upload.unlink()
+    run("xcrun", "stapler", "staple", path)
+    run("xcrun", "stapler", "validate", path)
 
 
 if __name__ == "__main__":

@@ -10,17 +10,18 @@ This repository holds the app's full source, so that anyone can check what it do
 
 | System | File |
 | --- | --- |
-| macOS (Apple silicon) | [XaasBrowser-macos-arm64.zip](https://github.com/aduycuong/xaas-browser/releases/latest/download/XaasBrowser-macos-arm64.zip) |
-| Windows 10 / 11 (64-bit) | [XaasBrowser-windows-x64.zip](https://github.com/aduycuong/xaas-browser/releases/latest/download/XaasBrowser-windows-x64.zip) |
+| macOS (Apple silicon) | [XaasBrowser.dmg](https://github.com/aduycuong/xaas-browser/releases/latest/download/XaasBrowser.dmg) |
+| Windows 10 / 11 (64-bit) | [XaasBrowser-Setup.exe](https://github.com/aduycuong/xaas-browser/releases/latest/download/XaasBrowser-Setup.exe) |
 
 All versions are on the [Releases](https://github.com/aduycuong/xaas-browser/releases) page. Google Chrome must be
 installed.
 
-- **macOS**: unzip, move **XaasBrowser** to Applications and open it. The app is signed with an Apple Developer ID
-  and notarized by Apple. It lives in the menu bar (no Dock icon).
-- **Windows**: unzip the whole folder somewhere (for example `C:\Program Files\XaasBrowser` or your Documents) and run
-  `XaasBrowser.exe`. The app is not signed for Windows yet, so SmartScreen may say "Windows protected your PC": choose
-  **More info → Run anyway**. It lives in the system tray (next to the clock).
+- **macOS**: open the `.dmg` and drag **XaasBrowser** to Applications, then open it. The app is signed with an Apple
+  Developer ID and notarized by Apple. It lives in the menu bar (no Dock icon).
+- **Windows**: run `XaasBrowser-Setup.exe`. It installs for your user only (no administrator rights needed), adds XAAS
+  Browser to the Start menu and, if you keep the option, starts it with Windows. The installer is not signed yet, so
+  SmartScreen may say "Windows protected your PC": choose **More info → Run anyway**. The app lives in the system tray
+  (next to the clock).
 
 ## Connect it to xaas.im
 
@@ -84,8 +85,9 @@ When pairing, the app tells xaas.im your computer's name and operating system, s
 
 - **Unpair** in the menu, or delete the connection on xaas.im: the device token stops working, and the app shows
   **Not paired** at its next heartbeat.
-- To remove the app: **Quit**, delete the app (the `XaasBrowser` folder on Windows, `XaasBrowser.app` on macOS), then
-  delete its data folder above and the `xaas-browser` entry in Credential Manager or Keychain.
+- To remove the app: on Windows, **Settings → Apps → XAAS Browser → Uninstall**; on macOS, **Quit** and move
+  `XaasBrowser.app` to the Trash. Your data stays until you delete its folder above and the `xaas-browser` entry in
+  Credential Manager or Keychain.
 
 ## Where to look in the source
 
