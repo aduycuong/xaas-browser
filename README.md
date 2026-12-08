@@ -75,9 +75,19 @@ PyInstaller builds only for the system it runs on:
 ```
 
 GitHub Actions (`.github/workflows/build.yml`) tests and builds both on every push to `master` and pull request (the
-zips are artifacts of the run); a tag `v*` also makes a release with them. The macOS app is signed ad hoc only, not
-with a Developer ID and not notarized: the first time, open it with right click > Open (or
-`xattr -dr com.apple.quarantine XaasBrowser.app`).
+zips are artifacts of the run); a tag `v*` also makes a release with them.
+
+macOS signing (repository secrets; `build.py` reads the same from the environment for a local build):
+
+| Secret | |
+| --- | --- |
+| `MACOS_CERT_P12`, `MACOS_CERT_PASSWORD` | the "Developer ID Application" certificate with its key, as base64 of a .p12, and its password |
+| `MACOS_SIGN_IDENTITY` | its name, `Developer ID Application: <name> (<team id>)` |
+| `ASC_KEY_P8`, `ASC_KEY_ID`, `ASC_ISSUER_ID` | an App Store Connect API key (Developer) to notarize, or instead: |
+| `APPLE_ID`, `APPLE_APP_PASSWORD`, `APPLE_TEAM_ID` | an Apple ID with an app-specific password |
+
+With them the app is signed with the hardened runtime, notarized and stapled. Without them it is signed ad hoc: the
+first time, open it with right click > Open (or `xattr -dr com.apple.quarantine XaasBrowser.app`).
 
 The pair window runs in a process of its own (`multiprocessing`, spawn): Tk, and on macOS every window, needs the main
 thread, which the tray holds.
