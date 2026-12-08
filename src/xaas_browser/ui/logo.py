@@ -1,44 +1,36 @@
-"""The XAAS logo (the shapes of `xaas-workflows/app/icon.svg`, drawn with Pillow: no SVG renderer to ship)."""
+"""The app's logo: a white globe on the blue square of XAAS's Browser connection (lucide `Globe`, drawn with Pillow)."""
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from PIL import Image, ImageDraw
 
-# The SVG's viewBox is 100 x 100.
-_BACKGROUND = "#18181B"
-_STROKE = "#FAFAFA"
-_CUBES = ((27, 36), (73, 16), (73, 56))  # top corner of each cube
-_CURVES = (((39.1, 50), (50, 50), (50, 30), (60.9, 30)), ((39.1, 50), (50, 50), (50, 70), (60.9, 70)))
+#: The colour of the Browser connection in XAAS (`lib/connections/providers/browser/info.ts`).
+BLUE = "#1a73e8"
 
 
-def _bezier(points: tuple[tuple[float, float], ...], steps: int = 32) -> list[tuple[float, float]]:
-    (x0, y0), (x1, y1), (x2, y2), (x3, y3) = points
-    out = []
-    for i in range(steps + 1):
-        t = i / steps
-        a, b, c, d = (1 - t) ** 3, 3 * (1 - t) ** 2 * t, 3 * (1 - t) * t**2, t**3
-        out.append((a * x0 + b * x1 + c * x2 + d * x3, a * y0 + b * y1 + c * y2 + d * y3))
-    return out
-
-
-def xaas_logo(size: int = 64) -> Image.Image:
+def app_logo(size: int = 64) -> Image.Image:
     """The logo at `size` pixels, drawn four times larger and scaled down for smooth edges."""
-    scale = size * 4 / 100
-    image = Image.new("RGBA", (size * 4, size * 4), (0, 0, 0, 0))
+    big = size * 4
+    unit = big / 24  # lucide icons are drawn on a 24 x 24 grid
+    image = Image.new("RGBA", (big, big), (0, 0, 0, 0))
     draw = ImageDraw.Draw(image)
+    draw.rounded_rectangle((0, 0, big - 1, big - 1), radius=round(5 * unit), fill=BLUE)
+
+    # The globe fills 15 / 24 of the square, centred; strokes as thick as lucide's at that scale.
+    scale = 15 / 24
+    width = max(2, round(2 * unit * scale * 1.1))
 
     def at(x: float, y: float) -> tuple[float, float]:
-        return x * scale, y * scale
+        return (12 + (x - 12) * scale) * unit, (12 + (y - 12) * scale) * unit
 
-    draw.rounded_rectangle((*at(0.75, 0.75), *at(99.25, 99.25)), radius=22 * scale, fill=_BACKGROUND)
-    width = round(4.5 * scale)
-    for curve in _CURVES:
-        line = [at(x, y) for x, y in _bezier(curve)]
-        draw.line(line, fill=_STROKE, width=width, joint="curve")
-        for end in (line[0], line[-1]):
-            draw.ellipse((end[0] - width / 2, end[1] - width / 2, end[0] + width / 2, end[1] + width / 2), fill=_STROKE)
-    for x, y in _CUBES:
-        draw.polygon([at(x, y), at(x + 12.1, y + 7), at(x, y + 14), at(x - 12.1, y + 7)], fill="#FAFAFA")
-        draw.polygon([at(x - 12.1, y + 7), at(x, y + 14), at(x, y + 28), at(x - 12.1, y + 21)], fill="#A1A1AA")
-        draw.polygon([at(x, y + 14), at(x + 12.1, y + 7), at(x + 12.1, y + 21), at(x, y + 28)], fill="#52525B")
+    draw.ellipse((*at(2, 2), *at(22, 22)), outline="white", width=width)  # the globe
+    draw.ellipse((*at(7.2, 2), *at(16.8, 22)), outline="white", width=width)  # the meridians
+    draw.line((at(2, 12), at(22, 12)), fill="white", width=width)  # the equator
     return image.resize((size, size), Image.Resampling.LANCZOS)
+
+
+def write_icon(path: Path) -> None:
+    """A Windows .ico with the sizes Explorer and the taskbar use (for the PyInstaller build)."""
+    app_logo(256).save(path, format="ICO", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
