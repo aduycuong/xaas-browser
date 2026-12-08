@@ -140,6 +140,7 @@ class TaskRunner:
 
     async def _step(self, state: TaskState, n: int, goal: str, actions: list[str], url: str) -> None:
         state.steps = n
+        logger.info("Task %s step %d: %s | %s", state.key, n, goal[:200], "; ".join(actions)[:500])
         with contextlib.suppress(httpx.HTTPError, ApiError, TimeoutError):
             await asyncio.wait_for(self.api.task_step(state.key, n=n, goal=goal, actions=actions, url=url), STEP_REPORT_TIMEOUT)
 
