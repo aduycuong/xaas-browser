@@ -216,6 +216,11 @@ def make_llm(llm: dict[str, Any]) -> Any:
     """browser-use's client for the task's model, pointed at the XAAS proxy with the task's token as its key."""
     if llm["kind"] == "anthropic":
         return claude_client()(model=llm["model"], api_key=llm["token"], base_url=llm["baseUrl"], max_retries=2, timeout=180.0)
+    if llm["kind"] == "browser_use":
+        # Browser Use's own models (`bu-*`), on its gateway: OpenAI's Responses API only.
+        from .responses_llm import ResponsesChatOpenAI
+
+        return ResponsesChatOpenAI(model=llm["model"], api_key=llm["token"], base_url=llm["baseUrl"], max_retries=2, timeout=180.0, temperature=None, frequency_penalty=None)
     from browser_use.llm import ChatOpenAI
 
     # GPT-6 models take only their default temperature (400 to browser-use's 0.2) and no frequency_penalty.
