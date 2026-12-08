@@ -7,7 +7,6 @@ Runs browser tasks (command `browser.task`), one at a time, on the agent's Chrom
 from __future__ import annotations
 
 import asyncio
-import base64
 import contextlib
 import logging
 from collections.abc import Awaitable, Callable
@@ -17,13 +16,11 @@ from typing import Any
 import httpx
 
 from xaas_browser.api_client import AgentApi, ApiError, Unpaired
+from xaas_browser.tasks.captures import SYSTEM_NOTE, SaveFile, capture_tools
 from xaas_browser.tasks.schema_model import OutputModel, output_model, read_answer
 
 logger = logging.getLogger(__name__)
 
-#: The last screenshot is sent as JPEG; XAAS takes up to 4 MB of base64.
-SCREENSHOT_QUALITY = 70
-SCREENSHOT_MAX_BASE64 = 4 * 1024 * 1024
 #: How long a step report may take before it is dropped (the task does not wait on the live view).
 STEP_REPORT_TIMEOUT = 5.0
 
@@ -114,6 +111,7 @@ class TaskRunner:
                 output=output,
                 on_step=lambda n, goal, actions, url: self._step(state, n, goal, actions, url),
                 should_stop=lambda: state.stop_requested,
+                save_file=self._file_saver(task_key) if view.get("screenshots") else None,
             )
         except Unpaired:
             raise
@@ -121,13 +119,24 @@ class TaskRunner:
             if state.stop_requested:
                 return
             logger.exception("Task %s failed", task_key[:8])
-            await self._report(task_key, {"success": False, "steps": state.steps, "error": {"code": "AGENT_ERROR", "message": str(error)[:2000] or type(error).__name__}, "screenshot": await screenshot_of(browser)})
+            await self._report(task_key, {"success": False, "steps": state.steps, "error": {"code": "AGENT_ERROR", "message": str(error)[:2000] or type(error).__name__}})
             return
         if state.stop_requested:
             # XAAS ended it (Stop, expiry, spent budget) and already told the workflow.
             logger.info("Task %s stopped", task_key[:8])
             return
-        await self._report(task_key, {**result_of(history, output), "screenshot": await screenshot_of(browser)})
+        await self._report(task_key, result_of(history, output))
+
+    def _file_saver(self, task_key: str) -> SaveFile:
+        """Keeps a screenshot the agent saved in XAAS; XAAS's refusal goes back to the agent as the reason."""
+
+        async def save(name: str, url: str, text: str, image: str) -> str:
+            try:
+                return await self.api.task_file(task_key, name=name, url=url, text=text, image=image)
+            except ApiError as error:
+                raise RuntimeError(str(error)) from error
+
+        return save
 
     async def _step(self, state: TaskState, n: int, goal: str, actions: list[str], url: str) -> None:
         state.steps = n
@@ -168,19 +177,6 @@ def result_of(history: Any, output: OutputModel | None) -> dict[str, Any]:
     if output is not None:
         result["json"] = read_answer(output, final)
     return result
-
-
-async def screenshot_of(browser: Any) -> str | None:
-    """The page as the task left it (JPEG, base64), or None when it cannot be taken or is too large."""
-    if browser is None:
-        return None
-    try:
-        data = await asyncio.wait_for(browser.take_screenshot(format="jpeg", quality=SCREENSHOT_QUALITY), 15)
-    except Exception:
-        logger.debug("No screenshot", exc_info=True)
-        return None
-    encoded = base64.b64encode(data).decode("ascii")
-    return encoded if len(encoded) <= SCREENSHOT_MAX_BASE64 else None
 
 
 def claude_client() -> type:
@@ -239,7 +235,15 @@ def describe_action(action: Any) -> str:
     return type(action).__name__
 
 
-async def run_browser_use(*, view: dict[str, Any], browser: Any, output: OutputModel | None, on_step: Callable[[int, str, list[str], str], Awaitable[None]], should_stop: Callable[[], bool]) -> Any:
+async def run_browser_use(
+    *,
+    view: dict[str, Any],
+    browser: Any,
+    output: OutputModel | None,
+    on_step: Callable[[int, str, list[str], str], Awaitable[None]],
+    should_stop: Callable[[], bool],
+    save_file: SaveFile | None = None,
+) -> Any:
     """Runs browser-use's agent on the running Chrome and returns its history."""
     from browser_use import Agent
 
@@ -258,6 +262,9 @@ async def run_browser_use(*, view: dict[str, Any], browser: Any, output: OutputM
         output_model_schema=output.model if output else None,
         register_new_step_callback=step_callback,
         register_should_stop_callback=stop_callback,
+        # Screenshots are saved only with the save actions (when a SCREENSHOTS folder is chosen), never to this computer.
+        tools=capture_tools(save_file),
+        extend_system_message=SYSTEM_NOTE if save_file else None,
         # Each extra model call costs the workspace: no judge of the answer.
         use_judge=False,
         # No written-out reasoning in each answer: Claude 5.5 models refuse a request for it (reasoning_extraction),

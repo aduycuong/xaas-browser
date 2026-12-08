@@ -1,5 +1,4 @@
 import asyncio
-import base64
 from types import SimpleNamespace
 
 from xaas_browser.api_client import ApiError
@@ -12,7 +11,7 @@ VIEW = {
     "startUrl": "https://example.com",
     "outputSchema": {"type": "object", "properties": {"heading": {"type": "string"}}, "required": ["heading"]},
     "maxSteps": 5,
-    "llm": {"kind": "anthropic", "model": "claude-sonnet-5-5", "baseUrl": "https://xaas.test/api/browser-agent/llm/k", "token": "xbt_x"},
+    "llm": {"kind": "anthropic", "model": "claude-haiku-5-5", "baseUrl": "https://xaas.test/api/browser-agent/llm/k", "token": "xbt_x"},
 }
 
 
@@ -42,9 +41,6 @@ class FakeBrowser:
 
     async def navigate_to(self, url):
         self.visited.append(url)
-
-    async def take_screenshot(self, **_options):
-        return b"\xff\xd8jpeg"
 
 
 class FakeHistory:
@@ -84,7 +80,8 @@ def make_runner(api, agent):
 async def test_a_task_runs_reports_its_steps_and_its_answer():
     api = FakeApi()
 
-    async def agent(*, view, browser, output, on_step, should_stop):
+    async def agent(*, view, browser, output, on_step, should_stop, save_file=None):
+        assert save_file is None
         await on_step(1, "Open the page", ["navigate url=https://example.com"], "https://example.com/")
         return FakeHistory()
 
@@ -97,7 +94,7 @@ async def test_a_task_runs_reports_its_steps_and_its_answer():
     assert result["json"] == {"heading": "Example Domain"}
     assert result["urls"] == ["https://example.com/"]
     assert result["steps"] == 2
-    assert base64.b64decode(result["screenshot"]) == b"\xff\xd8jpeg"
+    assert "screenshot" not in result
 
 
 async def test_a_task_not_done_says_why():
@@ -112,7 +109,7 @@ async def test_a_stopped_task_reports_nothing():
     api = FakeApi()
     runner, _ = make_runner(api, None)
 
-    async def agent(*, view, browser, output, on_step, should_stop):
+    async def agent(*, view, browser, output, on_step, should_stop, save_file=None):
         runner.stop(VIEW["taskKey"])
         assert should_stop() is True
         return FakeHistory(done=False)

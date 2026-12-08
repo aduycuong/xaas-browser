@@ -99,9 +99,23 @@ class AgentApi:
     async def task_step(self, task_key: str, *, n: int, goal: str, actions: list[str], url: str) -> None:
         await self._post("/api/browser-agent/task-step", {"taskKey": task_key, "step": {"n": n, "goal": goal[:2000], "actions": [action[:500] for action in actions[:20]], "url": url[:2000]}})
 
+    async def task_file(self, task_key: str, *, name: str, url: str, text: str, image: str) -> str:
+        """A screenshot the task asked for (JPEG base64), kept in the SCREENSHOTS folder: its path in Files. ApiError
+        with XAAS's reason when refused (no folder, too many)."""
+        response = await self._client.post(
+            "/api/browser-agent/task-file",
+            json={"taskKey": task_key, "name": name[:80], "url": url[:2000], "text": text[:300], "image": image},
+            timeout=httpx.Timeout(60.0, connect=10.0),
+        )
+        if response.status_code == 401:
+            raise Unpaired()
+        if response.status_code != 200:
+            raise _error(response)
+        return str(response.json()["path"])
+
     async def task_result(self, task_key: str, result: dict[str, Any]) -> dict[str, Any]:
-        """The end of a task: `{success, text, json?, urls, steps, error?, screenshot?}`. `{ended: false}` when XAAS had
-        already ended it (Stop, expiry)."""
+        """The end of a task: `{success, text, json?, urls, steps, error?}`. `{ended: false}` when XAAS had already
+        ended it (Stop, expiry)."""
         response = await self._client.post("/api/browser-agent/task-result", json={"taskKey": task_key, **result}, timeout=httpx.Timeout(60.0, connect=10.0))
         if response.status_code == 401:
             raise Unpaired()
