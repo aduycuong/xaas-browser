@@ -12,6 +12,7 @@ from collections.abc import Callable
 import pystray
 from PIL import Image, ImageDraw
 
+from xaas_browser import __version__
 from xaas_browser.agent import AgentRuntime, AgentStatus
 from xaas_browser.config import data_dir, logs_dir
 from xaas_browser.ui.logo import app_logo
@@ -61,6 +62,7 @@ def run_tray(runtime: AgentRuntime, loop: asyncio.AbstractEventLoop, on_quit: Ca
         on_quit()
 
     menu = pystray.Menu(
+        pystray.MenuItem(f"XAAS Browser {__version__}", None, enabled=False),
         pystray.MenuItem(status_text, None, enabled=False),
         pystray.MenuItem(lambda _item: runtime.status.detail[:60] or " ", None, enabled=False),
         pystray.MenuItem(lambda _item: f"Running task: {task.task[:50]}" if (task := runtime.running_task) else "No task running", None, enabled=False),
@@ -74,11 +76,11 @@ def run_tray(runtime: AgentRuntime, loop: asyncio.AbstractEventLoop, on_quit: Ca
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("Quit", quit_app),
     )
-    icon = pystray.Icon("xaas-browser", _icon_image(runtime.status.state), "XAAS Browser", menu)
+    icon = pystray.Icon("xaas-browser", _icon_image(runtime.status.state), f"XAAS Browser {__version__}", menu)
 
     def on_status(status: AgentStatus) -> None:
         icon.icon = _icon_image(status.state)
-        icon.title = f"XAAS Browser – {_LABELS.get(status.state, status.state)}"
+        icon.title = f"XAAS Browser {__version__} – {_LABELS.get(status.state, status.state)}"
         icon.update_menu()
         if status.state == "unpaired" and icon.HAS_NOTIFICATION:
             try:

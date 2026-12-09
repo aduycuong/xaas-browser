@@ -35,6 +35,20 @@ def logs_dir() -> Path:
     return path
 
 
+#: The size pages get by default: the stream and the agent's screenshots then look the same on every computer.
+DEFAULT_WINDOW = (1440, 900)
+#: Sizes XAAS may set (beyond these, the stream would be scaled down and the screenshots grow).
+WINDOW_MIN = (800, 600)
+WINDOW_MAX = (2560, 2160)
+
+
+def clamp_window(width: int, height: int) -> tuple[int, int] | None:
+    """A size within the allowed range; None (follow the screen) for 0."""
+    if not width or not height:
+        return None
+    return (max(WINDOW_MIN[0], min(int(width), WINDOW_MAX[0])), max(WINDOW_MIN[1], min(int(height), WINDOW_MAX[1])))
+
+
 @dataclass
 class Settings:
     """What the person chooses in the tray."""
@@ -42,6 +56,13 @@ class Settings:
     headless: bool = True
     #: Chrome to launch; empty finds the installed Google Chrome.
     chrome_path: str = ""
+    #: The page size in CSS pixels (scale 1), whatever the screen: 0 follows the screen. Set from XAAS.
+    window_width: int = DEFAULT_WINDOW[0]
+    window_height: int = DEFAULT_WINDOW[1]
+
+    @property
+    def window(self) -> tuple[int, int] | None:
+        return (self.window_width, self.window_height) if self.window_width and self.window_height else None
 
 
 @dataclass
@@ -75,7 +96,13 @@ def _write(name: str, value: dict) -> None:
 
 def load_settings() -> Settings:
     raw = _read("settings.json") or {}
-    return Settings(headless=bool(raw.get("headless", True)), chrome_path=str(raw.get("chrome_path", "")))
+    window = clamp_window(int(raw.get("window_width", DEFAULT_WINDOW[0]) or 0), int(raw.get("window_height", DEFAULT_WINDOW[1]) or 0))
+    return Settings(
+        headless=bool(raw.get("headless", True)),
+        chrome_path=str(raw.get("chrome_path", "")),
+        window_width=window[0] if window else 0,
+        window_height=window[1] if window else 0,
+    )
 
 
 def save_settings(settings: Settings) -> None:

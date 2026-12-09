@@ -34,8 +34,12 @@ installed.
 2. In the app's tray / menu bar icon, choose **Pair with XAAS…** and paste the code.
 3. The connection on xaas.im turns **Online**. Open **Remote control** to see this Chrome and sign in to your sites.
 
-Menu: status, **Pair with XAAS…**, **Headless (no window)**, **Restart Chrome**, **Open data folder**, **Open logs**,
+Menu: version and status, **Pair with XAAS…**, **Headless (no window)**, **Restart Chrome**, **Open data folder**, **Open logs**,
 **Unpair**, **Quit**.
+
+Pages in this Chrome are 1440 × 900 by default (portrait sizes such as 1080 × 1920 suit long social posts), whatever the size of your screen: Remote control stays sharp and the
+agent sees the same page on every computer. Change it on xaas.im in the connection's **Device** section (**Page size**).
+On a screen smaller than the page, the Chrome window shows part of it; Remote control still shows all of it.
 
 ## What the app can and cannot do
 
@@ -79,7 +83,7 @@ turned off.
 | --- | --- | --- |
 | Device token (proves it is your paired computer) | Credential Manager, `xaas-browser` | Keychain (macOS) or the desktop's keyring (Ubuntu), `xaas-browser` |
 | Pairing (xaas.im address, connection) | `%LOCALAPPDATA%\XaasBrowser\pairing.json` | `~/.xaas-browser/pairing.json` |
-| Settings (headless, Chrome path) | `%LOCALAPPDATA%\XaasBrowser\settings.json` | `~/.xaas-browser/settings.json` |
+| Settings (headless, Chrome path, page size) | `%LOCALAPPDATA%\XaasBrowser\settings.json` | `~/.xaas-browser/settings.json` |
 | The app's Chrome profile | `%LOCALAPPDATA%\XaasBrowser\chrome-profile` | `~/.xaas-browser/chrome-profile` |
 | Logs | `%LOCALAPPDATA%\XaasBrowser\logs` | `~/.xaas-browser/logs` |
 

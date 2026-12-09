@@ -20,6 +20,7 @@ from aiortc import RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCSession
 from xaas_browser.api_client import AgentApi
 from xaas_browser.chrome import ChromeController
 from xaas_browser.remote.cdp import apply_control_event, capture_frame, get_viewport_size, start_screencast, stop_screencast
+from xaas_browser.remote.encoder import use_screen_encoder
 from xaas_browser.remote.messages import MouseControlEvent, parse_control_event
 from xaas_browser.remote.track_relay import StreamTrackRelay
 from xaas_browser.remote.video_track import CDPVideoStreamTrack
@@ -29,6 +30,8 @@ if TYPE_CHECKING:
     from browser_use.browser.session import CDPSession
 
 logger = logging.getLogger(__name__)
+
+use_screen_encoder()
 
 SESSIONS_PATH = "browserSessions"
 #: The viewer has this long to answer the offer.
@@ -61,6 +64,16 @@ class _Feed:
 def _ice_servers(raw: list[dict[str, Any]]) -> list[RTCIceServer]:
     servers = [RTCIceServer(urls=server["urls"], username=server.get("username"), credential=server.get("credential")) for server in raw if server.get("urls")]
     return servers or [RTCIceServer(urls=["stun:stun.l.google.com:19302"])]
+
+
+def _route(peer: RTCPeerConnection) -> str:
+    """How the video goes, for the log: direct (host), through NAT (srflx) or through the TURN relay (relay)."""
+    with contextlib.suppress(Exception):
+        connection = peer.getTransceivers()[0].sender.transport.transport._connection
+        pair = next(iter(connection._nominated.values()))
+        local, remote = pair.local_candidate, pair.remote_candidate
+        return f" ({local.type} {local.host} -> {remote.type} {remote.host}:{remote.port}, {local.transport})"
+    return ""
 
 
 class RemoteHub:
@@ -98,7 +111,7 @@ class RemoteHub:
             @peer.on("connectionstatechange")
             async def _on_state() -> None:
                 state = peer.connectionState
-                logger.info("Remote session %s... is %s", session_key[:6], state)
+                logger.info("Remote session %s... is %s%s", session_key[:6], state, _route(peer) if state == "connected" else "")
                 if state == "connected" and not session.connected:
                     session.connected = True
                     await self._report(session_key, "connected")
@@ -189,7 +202,7 @@ class RemoteHub:
             feed.relay.attach_source(feed.source)
             feed.deactivate = await start_screencast(cdp, feed.source.push_frame)
             with contextlib.suppress(Exception):
-                feed.source.push_frame(await capture_frame(cdp, await self._viewport(feed, refresh=True)))
+                feed.source.push_frame(await capture_frame(cdp))
             feed.poll_task = asyncio.create_task(self._poll_still(feed), name="screencast-poll")
             self._feed = feed
             if self._control_task is None:
@@ -214,7 +227,7 @@ class RemoteHub:
             if not feed.source.stale_for_ms(STALE_POLL_MS):
                 continue
             try:
-                feed.source.push_frame(await capture_frame(feed.cdp, await self._viewport(feed, refresh=False)))
+                feed.source.push_frame(await capture_frame(feed.cdp))
             except asyncio.CancelledError:
                 raise
             except Exception:

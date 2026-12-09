@@ -83,3 +83,52 @@ async def test_old_commands_are_acked_without_running(monkeypatch):
 
     await runtime._run_command(Api(), "-new", {"command": {"type": "browser.restart", "headless": True}, "createdAt": time.time() * 1000})
     assert acked == ["-old", "-new"] and restarted == [True]
+
+
+def test_settings_default_to_a_fixed_page_size():
+    from xaas_browser.config import load_settings
+
+    assert load_settings().window == (1440, 900)
+
+
+def test_window_sizes_are_kept_in_range():
+    from xaas_browser.config import clamp_window
+
+    assert clamp_window(0, 0) is None
+    assert clamp_window(1280, 800) == (1280, 800)
+    assert clamp_window(100, 99999) == (800, 2160)
+    assert clamp_window(1080, 1920) == (1080, 1920)
+
+
+def test_window_args_fix_the_page_at_scale_1():
+    from xaas_browser.chrome import window_args
+
+    assert window_args(None, headless=False) == {}
+    assert window_args((1440, 900), headless=True) == {"viewport": {"width": 1440, "height": 900}, "device_scale_factor": 1.0}
+    shown = window_args((1440, 900), headless=False)
+    assert shown["viewport"] == {"width": 1440, "height": 900} and shown["window_size"]["width"] > 1440
+
+
+async def test_set_window_saves_and_waits_for_a_running_task(monkeypatch):
+    from xaas_browser.config import load_settings
+
+    runtime = agent_module.AgentRuntime()
+    restarts = []
+
+    async def restart(*, headless):
+        restarts.append(runtime.chrome.window)
+
+    monkeypatch.setattr(runtime.chrome, "restart", restart)
+    monkeypatch.setattr(type(runtime.chrome), "running", property(lambda self: True))
+    runtime.chrome._started_window = (1440, 900)
+
+    class Busy:
+        current = object()
+
+    runtime._tasks = Busy()
+    await runtime.set_window(1280, 800)
+    assert load_settings().window == (1280, 800) and runtime.chrome.window == (1280, 800) and restarts == []
+
+    runtime._tasks = None
+    await runtime.set_window(0, 0)
+    assert load_settings().window is None and restarts == [None]

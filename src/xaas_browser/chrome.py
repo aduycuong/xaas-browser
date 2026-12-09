@@ -11,10 +11,40 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from browser_use import Browser
+from browser_use.browser.profile import BrowserProfile
 
 from xaas_browser.config import profile_dir
 
 logger = logging.getLogger(__name__)
+
+
+def _keep_profile_in_place() -> None:
+    """browser-use copies a Chrome profile to a new temp folder each time it starts one (so that it never locks the
+    person's everyday profile). The agent's profile is its own: copied, every sign-in made in Chrome went to the copy
+    and was gone at the next start, and a copy was left in the temp folder each time. Chrome runs on the profile
+    itself instead. Private part of browser-use, pinned < 1.0."""
+    BrowserProfile._copy_profile = lambda self: None  # type: ignore[method-assign]
+
+
+_keep_profile_in_place()
+
+#: How long Chrome gets to close by itself (and write its profile) before it is killed.
+GRACEFUL_CLOSE_S = 2.0
+#: Room for Chrome's tab strip, address bar and borders around the page, in a shown window.
+WINDOW_FRAME = (16, 88)
+
+
+def window_args(window: tuple[int, int] | None, *, headless: bool) -> dict:
+    """Browser arguments for a page of `window` CSS pixels at scale 1 (the same on a small or a large screen):
+    Chrome draws the page at that size even when its window is smaller than the page, and the stream and the agent's
+    screenshots show all of it. None: the page follows the window (and the window the screen)."""
+    if window is None:
+        return {}
+    width, height = window
+    args: dict = {"viewport": {"width": width, "height": height}, "device_scale_factor": 1.0}
+    if not headless:
+        args["window_size"] = {"width": width + WINDOW_FRAME[0], "height": height + WINDOW_FRAME[1]}
+    return args
 
 
 def find_chrome(configured: str = "") -> str | None:
@@ -77,9 +107,12 @@ class ChromeController:
     When the person closes Chrome (its last tab), it stays closed: it is stopped and `on_closed` runs. It starts again
     only when asked (Remote control, Restart Chrome)."""
 
-    def __init__(self, *, chrome_path: str = "") -> None:
+    def __init__(self, *, chrome_path: str = "", window: tuple[int, int] | None = None) -> None:
         self._browser: Browser | None = None
         self._headless = True
+        #: The page size Chrome starts with (None: the screen's). Changed by the agent, used at the next start.
+        self.window = window
+        self._started_window: tuple[int, int] | None = None
         self._chrome_path = chrome_path
         self._lock = asyncio.Lock()
         self._closing: asyncio.Task[None] | None = None
@@ -93,6 +126,11 @@ class ChromeController:
     @property
     def headless(self) -> bool:
         return self._headless
+
+    @property
+    def started_window(self) -> tuple[int, int] | None:
+        """The page size of the running Chrome (None: the screen's)."""
+        return self._started_window
 
     async def ensure_started(self, *, headless: bool) -> Browser:
         """The running Chrome, started first if needed (also after the person closed its window)."""
@@ -111,14 +149,18 @@ class ChromeController:
                 # A real browser: none of browser-use's extensions or element highlights.
                 enable_default_extensions=False,
                 highlight_elements=False,
+                **window_args(self.window, headless=headless),
             )
-            logger.info("Starting Chrome (%s, headless=%s)", executable, headless)
+            if Path(str(browser.browser_profile.user_data_dir)) != profile_dir():
+                logger.warning("Chrome profile is %s, not %s: sign-ins will not be kept", browser.browser_profile.user_data_dir, profile_dir())
+            logger.info("Starting Chrome (%s, headless=%s, page %s)", executable, headless, "x".join(map(str, self.window)) if self.window else "screen size")
             try:
                 await browser.start()
             except Exception as error:
                 raise ChromeError(f"Chrome could not start: {error}") from error
             self._browser = browser
             self._headless = headless
+            self._started_window = self.window
             _close_with_last_tab(browser, lambda: self._closed_by_person(browser))
             return browser
 
@@ -151,6 +193,12 @@ class ChromeController:
         browser, self._browser = self._browser, None
         if browser is None:
             return
+        # Closed through CDP first, Chrome writes its cookies and sessions to the profile; killed at once, the last
+        # sign-in could be lost. kill() then cleans up browser-use's side.
+        with contextlib.suppress(Exception):
+            if browser.is_cdp_connected and browser.cdp_client is not None:
+                await asyncio.wait_for(browser.cdp_client.send.Browser.close(), timeout=GRACEFUL_CLOSE_S)
+                await asyncio.sleep(GRACEFUL_CLOSE_S)
         try:
             await browser.kill()
         except Exception:

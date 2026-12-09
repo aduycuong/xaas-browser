@@ -19,7 +19,7 @@ from xaas_browser import api_client
 from xaas_browser.api_client import AgentApi, ApiError, Unpaired
 from xaas_browser.backoff import retry_delay
 from xaas_browser.chrome import ChromeController
-from xaas_browser.config import Pairing, clear_pairing, load_pairing, load_settings, save_pairing, save_settings
+from xaas_browser.config import Pairing, clamp_window, clear_pairing, load_pairing, load_settings, save_pairing, save_settings
 from xaas_browser.credentials import clear_token, load_token, save_token
 from xaas_browser.pairing import parse_pairing
 from xaas_browser.remote.hub import RemoteHub
@@ -42,7 +42,7 @@ class AgentStatus:
 class AgentRuntime:
     def __init__(self) -> None:
         self.settings = load_settings()
-        self.chrome = ChromeController(chrome_path=self.settings.chrome_path)
+        self.chrome = ChromeController(chrome_path=self.settings.chrome_path, window=self.settings.window)
         self.status = AgentStatus("connecting")
         self.listeners: list[Callable[[AgentStatus], None]] = []
         self._paired = asyncio.Event()
@@ -138,7 +138,13 @@ class AgentRuntime:
         attempt = 0
         while True:
             try:
-                await api.heartbeat(chrome_running=self.chrome.running, headless=self.chrome.headless if self.chrome.running else self.settings.headless, remote_sessions=self.remote_sessions)
+                window = self.chrome.started_window if self.chrome.running else self.settings.window
+                await api.heartbeat(
+                    chrome_running=self.chrome.running,
+                    headless=self.chrome.headless if self.chrome.running else self.settings.headless,
+                    remote_sessions=self.remote_sessions,
+                    window=window,
+                )
                 attempt = 0
                 self._set_status("online", pairing.base_url)
                 with contextlib.suppress(TimeoutError):
@@ -190,6 +196,9 @@ class AgentRuntime:
                 self._tasks.stop(str(command["taskKey"]))
             elif kind == "browser.restart":
                 await self.set_headless(bool(command.get("headless")), restart=True)
+            elif kind == "browser.window":
+                window = command.get("window") if isinstance(command.get("window"), dict) else {}
+                await self.set_window(int(window.get("width") or 0), int(window.get("height") or 0))
             else:
                 logger.info("Ignoring a command this version does not know: %s", kind)
         except Exception:
@@ -228,6 +237,22 @@ class AgentRuntime:
                 await self._hub.stop_all()
             await self.chrome.restart(headless=headless)
             self._heartbeat_now.set()
+
+    async def set_window(self, width: int, height: int) -> None:
+        """The page size (0: the screen's). A running Chrome restarts with it now, unless a task runs on it: then it
+        applies at Chrome's next start."""
+        window = clamp_window(width, height)
+        self.settings.window_width, self.settings.window_height = window or (0, 0)
+        save_settings(self.settings)
+        self.chrome.window = window
+        if self.chrome.running and self.chrome.started_window != window:
+            if self._tasks and self._tasks.current:
+                logger.info("Page size %s applies when the task ends and Chrome next starts", window)
+            else:
+                if self._hub:
+                    await self._hub.stop_all()
+                await self.chrome.restart(headless=self.chrome.headless)
+        self._heartbeat_now.set()
 
     async def _chrome_closed(self) -> None:
         """The person closed Chrome: end the remote sessions (their picture is gone) and tell XAAS now."""
