@@ -32,9 +32,12 @@ def app_logo(size: int = 64) -> Image.Image:
 
 
 def write_icon(path: Path) -> None:
-    """The app's icon for the PyInstaller build: a Windows .ico with the sizes Explorer and the taskbar use, or a macOS
-    .icns (by the file's extension)."""
+    """The app's icon for the build, by the file's extension: a Windows .ico with the sizes Explorer and the taskbar
+    use, a macOS .icns, or a 256 px .png (Linux)."""
     if path.suffix == ".icns":
         app_logo(1024).save(path, format="ICNS")
+        return
+    if path.suffix == ".png":
+        app_logo(256).save(path, format="PNG")
         return
     app_logo(256).save(path, format="ICO", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])

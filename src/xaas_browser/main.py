@@ -28,13 +28,44 @@ def _setup_logging(console: bool) -> None:
         logging.getLogger(name).setLevel(logging.WARNING)
 
 
+def _check() -> None:
+    """One line per part the app needs, for support and for the build's smoke test."""
+    print(f"version: {__version__} ({sys.platform})", flush=True)
+    try:
+        import pystray
+
+        print(f"tray: {pystray.Icon.__module__}", flush=True)
+    except Exception as error:
+        print(f"tray: unavailable ({error})", flush=True)
+    try:
+        import keyring
+
+        backend = keyring.get_keyring()
+        print(f"keyring: {type(backend).__module__}.{type(backend).__name__}", flush=True)
+    except Exception as error:
+        print(f"keyring: unavailable ({error})", flush=True)
+    from xaas_browser.chrome import find_chrome
+
+    print(f"chrome: {find_chrome() or 'not found'}", flush=True)
+    try:
+        import tkinter
+
+        print(f"tk: {tkinter.TkVersion}", flush=True)
+    except Exception as error:
+        print(f"tk: unavailable ({error})", flush=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="xaas-browser", description="Keeps a real Chrome on this computer for XAAS workflows.")
     parser.add_argument("--console", action="store_true", help="run without the tray icon, logging to the console")
     parser.add_argument("--pair", metavar="CODE", help="pair with a code from XAAS (CODE@host) before starting")
     parser.add_argument("--unpair", action="store_true", help="forget the pairing and exit")
+    parser.add_argument("--check", action="store_true", help="print what this computer offers the app (tray, keyring, Chrome, windows) and exit")
     parser.add_argument("--version", action="version", version=__version__)
     args = parser.parse_args()
+    if args.check:
+        _check()
+        return
     _setup_logging(args.console)
     logger = logging.getLogger("xaas_browser")
     logger.info("XAAS Browser %s starting", __version__)

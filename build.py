@@ -4,6 +4,9 @@
   installer/windows.iss; its compiler ISCC.exe from INNO_SETUP_COMPILER, the PATH or where it installs)
 - macOS: dist/XaasBrowser.app (menu bar only, no Dock icon), and dist/XaasBrowser.dmg (the app and a link to
   Applications, to drag it there)
+- Linux (Ubuntu 24.04 and later, x64): dist/XaasBrowser/XaasBrowser, and the package dist/XaasBrowser-linux-amd64.deb
+  (/opt/xaas-browser, `xaas-browser` on the PATH, an entry in the applications menu). The tray icon needs PyGObject
+  and the Ayatana AppIndicator library at build time (see the workflow).
 
 Run with the venv's Python: `python build.py`. On macOS, signing and notarizing come from the environment:
 
@@ -48,16 +51,24 @@ def main() -> None:
     from xaas_browser.ui.logo import write_icon
 
     system = platform.system()
-    if system not in ("Windows", "Darwin"):
-        sys.exit(f"Builds are made on Windows or macOS, not {system}.")
+    if system not in ("Windows", "Darwin", "Linux"):
+        sys.exit(f"Builds are made on Windows, macOS or Linux, not {system}.")
     mac = system == "Darwin"
+    linux = system == "Linux"
 
-    icon = ROOT / "build" / ("xaas-browser.icns" if mac else "xaas-browser.ico")
+    icon = ROOT / "build" / ("xaas-browser.icns" if mac else "xaas-browser.png" if linux else "xaas-browser.ico")
     icon.parent.mkdir(parents=True, exist_ok=True)
     write_icon(icon)
 
-    hidden = ["pystray._darwin", "keyring.backends.macOS"] if mac else ["pystray._win32", "keyring.backends.Windows"]
-    args: list[str | Path] = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--windowed", "--name", NAME, "--icon", icon]
+    hidden = {
+        "Darwin": ["pystray._darwin", "keyring.backends.macOS"],
+        "Windows": ["pystray._win32", "keyring.backends.Windows"],
+        # The tray: AppIndicator (Ubuntu's dock shows it, with its menu), GTK or X11 when it is missing.
+        "Linux": ["pystray._appindicator", "pystray._gtk", "pystray._xorg", "keyring.backends.SecretService", "keyring.backends.kwallet", "gi.repository.AyatanaAppIndicator3", "gi.repository.Gtk"],
+    }[system]
+    args: list[str | Path] = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--windowed", "--name", NAME]
+    if not linux:
+        args += ["--icon", icon]
     args += ["--collect-all", "browser_use", "--collect-all", "aiortc", "--collect-all", "av", "--collect-data", "cdp_use"]
     for module in hidden:
         args += ["--hidden-import", module]
@@ -86,6 +97,8 @@ def main() -> None:
         else:
             run("codesign", "--force", "--deep", "--sign", "-", app)
         output = disk_image(app, identity)
+    elif linux:
+        output = debian_package(__version__, icon)
     else:
         output = installer(__version__)
     print(f"Built {output}", flush=True)
@@ -105,6 +118,59 @@ def disk_image(app: Path, identity: str) -> Path:
         run("codesign", "--force", "--timestamp", "--sign", identity, image)
         notarize(image)
     return image
+
+
+def debian_package(version: str, icon: Path) -> Path:
+    """dist/XaasBrowser-linux-amd64.deb: the app in /opt/xaas-browser, `xaas-browser` on the PATH and an entry in the
+    applications menu."""
+    root = ROOT / "build" / "deb"
+    shutil.rmtree(root, ignore_errors=True)
+    shutil.copytree(DIST / NAME, root / "opt" / "xaas-browser", symlinks=True)
+    (root / "usr" / "bin").mkdir(parents=True)
+    (root / "usr" / "bin" / "xaas-browser").symlink_to(f"/opt/xaas-browser/{NAME}")
+    icons = root / "usr" / "share" / "icons" / "hicolor" / "256x256" / "apps"
+    icons.mkdir(parents=True)
+    shutil.copyfile(icon, icons / "xaas-browser.png")
+    applications = root / "usr" / "share" / "applications"
+    applications.mkdir(parents=True)
+    (applications / "xaas-browser.desktop").write_text(
+        f"[Desktop Entry]\n"
+        f"Type=Application\n"
+        f"Name=XAAS Browser\n"
+        f"Comment=Lets your xaas.im workflows use Google Chrome on this computer\n"
+        f"Exec=/opt/xaas-browser/{NAME}\n"
+        f"Icon=xaas-browser\n"
+        f"Terminal=false\n"
+        f"Categories=Network;\n"
+        f"StartupNotify=false\n",
+        encoding="utf-8",
+    )
+    size_kb = sum(path.stat().st_size for path in root.rglob("*") if path.is_file() and not path.is_symlink()) // 1024
+    (root / "DEBIAN").mkdir()
+    # Depends: the tray icon with its menu (Ubuntu's dock shows AppIndicator icons).
+    (root / "DEBIAN" / "control").write_text(
+        f"Package: xaas-browser\n"
+        f"Version: {version}\n"
+        f"Architecture: amd64\n"
+        f"Maintainer: XAAS <noreply@xaas.im>\n"
+        f"Installed-Size: {size_kb}\n"
+        f"Depends: libgtk-3-0t64 | libgtk-3-0, libayatana-appindicator3-1, gir1.2-ayatanaappindicator3-0.1\n"
+        f"Recommends: google-chrome-stable\n"
+        f"Section: web\n"
+        f"Priority: optional\n"
+        f"Homepage: https://github.com/aduycuong/xaas-browser\n"
+        f"Description: XAAS Browser\n"
+        f" Lets your workflows on xaas.im use Google Chrome on this computer: Remote control and Browser tasks.\n",
+        encoding="utf-8",
+    )
+    for path in [root, *root.rglob("*")]:
+        if path.is_dir() and not path.is_symlink():
+            path.chmod(0o755)
+    package = DIST / f"{NAME}-linux-amd64.deb"
+    package.unlink(missing_ok=True)
+    run("dpkg-deb", "--build", "--root-owner-group", root, package)
+    run("dpkg-deb", "--info", package)
+    return package
 
 
 def installer(version: str) -> Path:
