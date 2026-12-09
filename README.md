@@ -34,7 +34,7 @@ installed.
 2. In the app's tray / menu bar icon, choose **Pair with XAAS…** and paste the code.
 3. The connection on xaas.im turns **Online**. Open **Remote control** to see this Chrome and sign in to your sites.
 
-Menu: status, **Pair with XAAS…**, **Headless (no window)**, **Restart Chrome**, **Open data folder**, **Open logs**,
+Menu: version and status, **Pair with XAAS…**, **Headless (no window)**, **Restart Chrome**, **Open data folder**, **Open logs**,
 **Unpair**, **Quit**.
 
 Pages in this Chrome are 1440 × 900 by default (portrait sizes such as 1080 × 1920 suit long social posts), whatever the size of your screen: Remote control stays sharp and the
