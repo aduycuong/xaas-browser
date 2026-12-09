@@ -104,8 +104,12 @@ class AgentRuntime:
                 if self._stopping.is_set():
                     break
             except Unpaired:
-                logger.warning("XAAS no longer knows this device: back to pairing")
-                await self._forget()
+                if load_token() == token:
+                    logger.warning("XAAS no longer knows this device: back to pairing")
+                    await self._forget()
+                else:
+                    # Paired again meanwhile: the refused token was the old one, and the new pairing stays.
+                    logger.info("The previous pairing was refused; the new one is used")
             except Exception as error:  # One broken part must not kill the agent (ExceptionGroup is an Exception).
                 failures += 1
                 logger.exception("The agent stopped unexpectedly; restarting")
@@ -218,9 +222,11 @@ class AgentRuntime:
             raise RuntimeError(error.args[0] if error.status < 500 else f"XAAS answered {error.status}. Try again.") from error
         except httpx.HTTPError as error:
             raise RuntimeError(f"XAAS could not be reached at {code.base_url}.") from error
-        await self._stop_session()
+        # Saved before the running session stops: the loop then starts again on the new token, never on the old one
+        # (which XAAS now refuses, and whose refusal used to forget the pairing just made).
         save_token(result["token"])
         save_pairing(Pairing(base_url=code.base_url, connection_id=result["connectionId"], database_url=result["databaseUrl"], channel_path=result["channelPath"], heartbeat_seconds=int(result.get("heartbeatSeconds", 30)), device_name=api_client.device_name()))
+        await self._stop_session()
         self._paired.set()
         return api_client.device_name()
 

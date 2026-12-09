@@ -132,3 +132,34 @@ async def test_set_window_saves_and_waits_for_a_running_task(monkeypatch):
     runtime._tasks = None
     await runtime.set_window(0, 0)
     assert load_settings().window is None and restarts == [None]
+
+
+async def test_pairing_again_keeps_the_new_pairing(isolated_home, monkeypatch):
+    """The old session's token is refused once XAAS pairs again: that refusal must not forget the new pairing."""
+    isolated_home["token"] = "xb_old.y"
+    save_pairing(Pairing(base_url="http://localhost:3000", connection_id="old", database_url="https://db", channel_path="browserChannels/old"))
+    sessions: list[str] = []
+
+    async def session(self, pairing, token):
+        sessions.append(token)
+        if token == "xb_old.y":
+            # The old session is still running when the new token is saved, then XAAS refuses it.
+            await asyncio.sleep(0.05)
+            raise Unpaired()
+        await asyncio.sleep(10)
+
+    async def pair(base_url, raw):
+        return {"token": "xb_new.y", "connectionId": "new", "databaseUrl": "https://db", "channelPath": "browserChannels/new"}
+
+    monkeypatch.setattr(agent_module.AgentRuntime, "_run_paired", session)
+    monkeypatch.setattr(agent_module.api_client, "pair", pair)
+    runtime = agent_module.AgentRuntime()
+    task = asyncio.create_task(runtime.run())
+    await asyncio.sleep(0.01)
+    await runtime.pair("ABCD-EFGH@localhost:3000")
+    await asyncio.sleep(0.2)
+    assert isolated_home["token"] == "xb_new.y"
+    assert load_pairing().connection_id == "new"
+    assert sessions[-1] == "xb_new.y"
+    await runtime.shutdown()
+    await asyncio.wait_for(task, 2)
