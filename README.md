@@ -1,6 +1,6 @@
 # XAAS Browser
 
-A small app for Windows and macOS that lets your workflows on [xaas.im](https://xaas.im) use a **real Google Chrome
+A small app for Windows, macOS and Ubuntu that lets your workflows on [xaas.im](https://xaas.im) use a **real Google Chrome
 on your own computer**: your IP, your sign-ins, a normal browser fingerprint. You can watch and control that Chrome
 from xaas.im (Remote control), and workflows can have it do tasks described in words (the Browser task node).
 
@@ -12,6 +12,7 @@ This repository holds the app's full source, so that anyone can check what it do
 | --- | --- |
 | macOS (Apple silicon) | [XaasBrowser.dmg](https://github.com/aduycuong/xaas-browser/releases/latest/download/XaasBrowser.dmg) |
 | Windows 10 / 11 (64-bit) | [XaasBrowser-Setup.exe](https://github.com/aduycuong/xaas-browser/releases/latest/download/XaasBrowser-Setup.exe) |
+| Ubuntu 24.04 or later (64-bit) | [XaasBrowser-linux-amd64.deb](https://github.com/aduycuong/xaas-browser/releases/latest/download/XaasBrowser-linux-amd64.deb) |
 
 All versions are on the [Releases](https://github.com/aduycuong/xaas-browser/releases) page. Google Chrome must be
 installed.
@@ -22,6 +23,9 @@ installed.
   Browser to the Start menu and, if you keep the option, starts it with Windows. The installer is not signed yet, so
   SmartScreen may say "Windows protected your PC": choose **More info → Run anyway**. The app lives in the system tray
   (next to the clock).
+- **Ubuntu**: install the package with `sudo apt install ./XaasBrowser-linux-amd64.deb` (or open it with App
+  Center), then open **XAAS Browser** from the applications. Its icon shows in the top bar. On other desktops
+  (Fedora, Debian with plain GNOME) the icon needs the AppIndicator extension.
 
 ## Connect it to xaas.im
 
@@ -71,13 +75,16 @@ turned off.
 
 ## What it keeps on your computer
 
-| What | Windows | macOS |
+| What | Windows | macOS and Ubuntu |
 | --- | --- | --- |
-| Device token (proves it is your paired computer) | Credential Manager, `xaas-browser` | Keychain, `xaas-browser` |
+| Device token (proves it is your paired computer) | Credential Manager, `xaas-browser` | Keychain (macOS) or the desktop's keyring (Ubuntu), `xaas-browser` |
 | Pairing (xaas.im address, connection) | `%LOCALAPPDATA%\XaasBrowser\pairing.json` | `~/.xaas-browser/pairing.json` |
 | Settings (headless, Chrome path) | `%LOCALAPPDATA%\XaasBrowser\settings.json` | `~/.xaas-browser/settings.json` |
 | The app's Chrome profile | `%LOCALAPPDATA%\XaasBrowser\chrome-profile` | `~/.xaas-browser/chrome-profile` |
 | Logs | `%LOCALAPPDATA%\XaasBrowser\logs` | `~/.xaas-browser/logs` |
+
+On a Linux computer without a keyring (a server), the device token is kept in `~/.xaas-browser/device-token`, readable
+by your user only.
 
 When pairing, the app tells xaas.im your computer's name and operating system, shown on the connection.
 
@@ -86,8 +93,8 @@ When pairing, the app tells xaas.im your computer's name and operating system, s
 - **Unpair** in the menu, or delete the connection on xaas.im: the device token stops working, and the app shows
   **Not paired** at its next heartbeat.
 - To remove the app: on Windows, **Settings → Apps → XAAS Browser → Uninstall**; on macOS, **Quit** and move
-  `XaasBrowser.app` to the Trash. Your data stays until you delete its folder above and the `xaas-browser` entry in
-  Credential Manager or Keychain.
+  `XaasBrowser.app` to the Trash; on Ubuntu, `sudo apt remove xaas-browser`. Your data stays until you delete its
+  folder above and the `xaas-browser` entry in Credential Manager, Keychain or the keyring.
 
 ## Where to look in the source
 
