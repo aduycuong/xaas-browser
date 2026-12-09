@@ -10,13 +10,22 @@ import av
 from aiortc import VideoStreamTrack
 from aiortc.mediastreams import VIDEO_CLOCK_RATE, VIDEO_TIME_BASE, MediaStreamError
 from av import Packet, VideoFrame
+from av.video.frame import PictureType
+
+from xaas_browser.remote.cdp import fit_size
 
 _MJPEG_DECODER = av.CodecContext.create("mjpeg", "r")
 
 
 def jpeg_to_video_frame(jpeg_bytes: bytes) -> VideoFrame:
     for frame in _MJPEG_DECODER.decode(Packet(jpeg_bytes)):
-        return frame if frame.format.name == "yuv420p" else frame.reformat(format="yuv420p")
+        width, height = fit_size(frame.width, frame.height)
+        if frame.format.name != "yuv420p" or (frame.width, frame.height) != (width, height):
+            frame = frame.reformat(width=width, height=height, format="yuv420p")
+        # A decoded JPEG is marked as a keyframe, and the video encoder obeys the mark: every frame was sent whole,
+        # and the bandwidth (a full picture each time) blurred the picture. The encoder decides on keyframes.
+        frame.pict_type = PictureType.NONE
+        return frame
     raise RuntimeError("Failed to decode a screencast frame")
 
 

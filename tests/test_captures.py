@@ -32,12 +32,21 @@ class FakeSend:
         assert params == {"backendNodeId": 42}
         return {"object": {"objectId": "obj-1"}}
 
+    #: What each selector matches: (all, visible).
+    MATCHES = {"table.infobox": (1, 1), "div[role=dialog]": (3, 1), "div.menu": (2, 0)}
+
     async def evaluate(self, params, session_id):
         expression = params["expression"]
         if "[[" in expression:
             return {"exceptionDetails": {"text": "SyntaxError"}}
-        if 'querySelector("table.infobox")' in expression:
-            return {"result": {"type": "object", "objectId": "obj-1"}}
+        for selector, (total, visible) in self.MATCHES.items():
+            if f'("{selector}", false)' in expression:
+                assert params["returnByValue"] is True
+                return {"result": {"type": "object", "value": {"all": total, "visible": visible}}}
+            if f'("{selector}", true)' in expression and visible:
+                return {"result": {"type": "object", "objectId": "obj-1"}}
+        if ", false)" in expression:
+            return {"result": {"type": "object", "value": {"all": 0, "visible": 0}}}
         return {"result": {"type": "object", "subtype": "null"}}
 
     async def call(self, params, session_id):
@@ -48,8 +57,15 @@ class FakeSend:
         self.shots.append(params)
         return {"data": self.data}
 
+    #: The device pixels per CSS pixel of the screen (2: a HiDPI screen).
+    ratio = 1
+
     async def metrics(self, session_id):
-        return {"cssContentSize": {"width": 1200, "height": 30_000}, "cssVisualViewport": {"clientWidth": 1280, "clientHeight": 720}}
+        return {
+            "cssContentSize": {"width": 1200, "height": 30_000},
+            "cssVisualViewport": {"clientWidth": 1280, "clientHeight": 720, "pageX": 0, "pageY": 500},
+            "visualViewport": {"clientWidth": 1280 * self.ratio, "clientHeight": 720 * self.ratio},
+        }
 
 
 def fake_session(send, node_target="page-1"):
@@ -134,7 +150,7 @@ def test_a_container_is_captured_by_css_selector_since_it_has_no_index():
     assert (shot.width, shot.height, shot.text) == (260, 560, "Guido van Rossum Born 31 January 1956")
     assert send.shots[0]["clip"] == {"x": 900.0, "y": 230.0, "width": 260.0, "height": 560.0, "scale": 1}
 
-    for selector, reason in [("article.post", "No element matches 'article.post'"), ("a[[b", "not a valid CSS selector")]:
+    for selector, reason in [("article.post", "No element matches 'article.post'"), ("a[[b", "not a valid CSS selector"), ("div.menu", "matches 2 element(s), none of them visible")]:
         try:
             asyncio.run(element_shot(fake_session(FakeSend({"x": 0, "y": 0, "width": 10, "height": 10})), selector=selector))
         except RuntimeError as error:
@@ -145,3 +161,46 @@ def test_a_container_is_captured_by_css_selector_since_it_has_no_index():
         asyncio.run(element_shot(fake_session(FakeSend(None))))
     except RuntimeError as error:
         assert "Give the selector" in str(error)
+
+
+def test_a_selector_skips_hidden_matches_and_says_how_the_element_was_picked():
+    send = FakeSend({"x": 300, "y": 40, "width": 700, "height": 1100, "text": "Charmora City by Sun Group's Post"})
+    shot = asyncio.run(element_shot(fake_session(send), selector="div[role=dialog]"))
+    assert shot.matched == "the first visible of 1 visible matches (3 in all, 2 hidden skipped)"
+    assert "700x1100 px, the first visible of 1 visible matches" in shot.summary()
+    assert asyncio.run(element_shot(fake_session(FakeSend({"x": 0, "y": 0, "width": 9, "height": 9})), selector="table.infobox")).matched == ""
+
+
+def test_a_region_is_taken_from_the_agents_screenshot_in_page_coordinates():
+    send = FakeSend(None)
+    shot = asyncio.run(captures.region_shot(fake_session(send), 300, 20, 700, 1_000))
+    # Cut to the screen (720 high) and moved by the scroll (pageY 500).
+    assert send.shots[0]["clip"] == {"x": 300.0, "y": 520.0, "width": 700.0, "height": 700.0, "scale": 1}
+    assert (shot.width, shot.height) == (700, 700)
+
+    hidpi = FakeSend(None)
+    hidpi.ratio = 2
+    asyncio.run(captures.region_shot(fake_session(hidpi), 600, 40, 1_400, 800))
+    assert hidpi.shots[0]["clip"] == {"x": 300.0, "y": 520.0, "width": 700.0, "height": 400.0, "scale": 1}
+
+    resized = FakeSend(None)
+    session = fake_session(resized)
+    session.llm_screenshot_size = (640, 360)
+    asyncio.run(captures.region_shot(session, 150, 10, 350, 200))
+    assert resized.shots[0]["clip"] == {"x": 300.0, "y": 520.0, "width": 700.0, "height": 400.0, "scale": 1}
+
+    for box, reason in [((0, 0, 0, 50), "no size"), ((2_000, 0, 100, 100), "outside the screen")]:
+        try:
+            asyncio.run(captures.region_shot(fake_session(FakeSend(None)), *box))
+        except RuntimeError as error:
+            assert reason in str(error)
+        else:
+            raise AssertionError(reason)
+
+
+def test_the_region_action_is_offered_with_a_folder():
+    async def save(name, url, text, image):
+        return "shots/x.jpg"
+
+    assert "save_region_screenshot" in action_names(capture_tools(save))
+    assert "save_region_screenshot" not in action_names(capture_tools(None))

@@ -74,10 +74,17 @@ class AgentApi:
             raise _error(response)
         return response.json()
 
-    async def heartbeat(self, *, chrome_running: bool, headless: bool, remote_sessions: int) -> dict[str, Any]:
+    async def heartbeat(self, *, chrome_running: bool, headless: bool, remote_sessions: int, window: tuple[int, int] | None = None) -> dict[str, Any]:
         return await self._post(
             "/api/browser-agent/heartbeat",
-            {"chromeRunning": chrome_running, "headless": headless, "appVersion": __version__, "remoteSessions": remote_sessions},
+            {
+                "chromeRunning": chrome_running,
+                "headless": headless,
+                "appVersion": __version__,
+                "remoteSessions": remote_sessions,
+                # The page size Chrome has (null: the screen's), shown on the connection in XAAS.
+                "window": {"width": window[0], "height": window[1]} if window else None,
+            },
         )
 
     async def ack(self, command_id: str) -> None:

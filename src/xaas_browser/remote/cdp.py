@@ -27,8 +27,11 @@ ViewportSize = tuple[int, int]
 
 #: Lower quality and size cut encode time and bandwidth (the biggest win for lag).
 SCREENCAST_QUALITY = 70
-SCREENCAST_MAX_WIDTH = 1280
-SCREENCAST_MAX_HEIGHT = 800
+#: Up to full HD either way (a landscape or a portrait page): a smaller video, scaled up again on the viewer's
+#: screen, blurred the text. The area cap keeps a large page from costing more to encode than 1920 x 1200.
+SCREENCAST_MAX_WIDTH = 1920
+SCREENCAST_MAX_HEIGHT = 1920
+SCREENCAST_MAX_PIXELS = 1920 * 1200
 
 
 async def get_viewport_size(cdp_session: CDPSession) -> ViewportSize:
@@ -71,18 +74,24 @@ async def stop_screencast(cdp_session: CDPSession) -> None:
         logger.debug("stopScreencast failed", exc_info=True)
 
 
-async def capture_frame(cdp_session: CDPSession, viewport: ViewportSize) -> bytes:
+async def capture_frame(cdp_session: CDPSession) -> bytes:
     """
     A one-off frame: the screencast only sends frames when the page paints, so a still page would look frozen.
-    Scaled like the screencast, so the video keeps one size.
+    The screen as it is, with no clip: a clip with a scale makes Chrome resize the page to draw it, and the page
+    visibly jumped in Chrome itself at each of these frames. The video scales it like the screencast (`fit_frame`).
     """
-    width, height = viewport
-    scale = min(1.0, SCREENCAST_MAX_WIDTH / width, SCREENCAST_MAX_HEIGHT / height)
     result = await cdp_session.cdp_client.send.Page.captureScreenshot(
-        params={"format": "jpeg", "quality": SCREENCAST_QUALITY, "fromSurface": True, "clip": {"x": 0, "y": 0, "width": width, "height": height, "scale": scale}},
+        params={"format": "jpeg", "quality": SCREENCAST_QUALITY, "fromSurface": True},
         session_id=cdp_session.session_id,
     )
     return base64.b64decode(result["data"])
+
+
+def fit_size(width: int, height: int) -> tuple[int, int]:
+    """The size of a video frame: the image scaled to fit the screencast's box, in even pixels (what the encoder wants).
+    Screencast frames and still frames then have one size, and the video does not switch sizes between them."""
+    scale = min(1.0, SCREENCAST_MAX_WIDTH / width, SCREENCAST_MAX_HEIGHT / height, (SCREENCAST_MAX_PIXELS / (width * height)) ** 0.5)
+    return max(2, int(width * scale) // 2 * 2), max(2, int(height * scale) // 2 * 2)
 
 
 async def _ack(cdp_session: CDPSession, frame_session_id: int) -> None:
