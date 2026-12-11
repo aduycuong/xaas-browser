@@ -17,6 +17,7 @@ import httpx
 
 from xaas_browser.api_client import AgentApi, ApiError, Unpaired
 from xaas_browser.tasks.captures import SYSTEM_NOTE, SaveFile, capture_tools
+from xaas_browser.tasks.downloads import DownloadWatch, UploadFile, keep_downloads
 from xaas_browser.tasks.schema_model import OutputModel, output_model, read_answer
 
 logger = logging.getLogger(__name__)
@@ -101,8 +102,11 @@ class TaskRunner:
             return
 
         browser = None
+        watch: DownloadWatch | None = None
         try:
             browser = await self.browser()
+            # Files downloaded from here on are the task's (kept in DOWNLOADS, or removed from this computer).
+            watch = DownloadWatch(browser)
             if view.get("startUrl"):
                 await browser.navigate_to(view["startUrl"])
             history = await (self.run_agent or run_browser_use)(
@@ -112,10 +116,13 @@ class TaskRunner:
                 on_step=lambda n, goal, actions, url: self._step(state, n, goal, actions, url),
                 should_stop=lambda: state.stop_requested,
                 save_file=self._file_saver(task_key) if view.get("screenshots") else None,
+                downloads=bool(view.get("downloads")),
             )
         except Unpaired:
             raise
         except Exception as error:
+            if watch is not None:
+                await self._end_downloads(task_key, watch, keep=False)
             if state.stop_requested:
                 return
             logger.exception("Task %s failed", task_key[:8])
@@ -123,9 +130,32 @@ class TaskRunner:
             return
         if state.stop_requested:
             # XAAS ended it (Stop, expiry, spent budget) and already told the workflow.
+            await self._end_downloads(task_key, watch, keep=False)
             logger.info("Task %s stopped", task_key[:8])
             return
+        # Kept before the result: XAAS lists them in the output's `downloads` when the task ends.
+        await self._end_downloads(task_key, watch, keep=bool(view.get("downloads")))
         await self._report(task_key, result_of(history, output))
+
+    async def _end_downloads(self, task_key: str, watch: DownloadWatch | None, *, keep: bool) -> None:
+        """Waits for the files still downloading (when they are kept), uploads them to DOWNLOADS, and removes the task's
+        downloads from this computer."""
+        if watch is None:
+            return
+        try:
+            if keep:
+                await watch.settle()
+            await keep_downloads(watch, self._download_uploader(task_key) if keep else None)
+        except Exception:
+            logger.exception("Downloads of task %s could not be kept", task_key[:8])
+        finally:
+            watch.close()
+
+    def _download_uploader(self, task_key: str) -> UploadFile:
+        async def upload(path: Any, name: str, mime_type: str) -> dict[str, Any]:
+            return await self.api.task_download(task_key, path, name=name, mime_type=mime_type)
+
+        return upload
 
     def _file_saver(self, task_key: str) -> SaveFile:
         """Keeps a screenshot the agent saved in XAAS; XAAS's refusal goes back to the agent as the reason."""
@@ -209,6 +239,15 @@ def claude_client() -> type:
     return FallbackChatAnthropic
 
 
+#: Told to the agent when a DOWNLOADS folder is chosen: a downloaded file is kept for the user by itself.
+DOWNLOADS_NOTE = (
+    "Downloads: every file Chrome downloads during this task (a Download button or link, a PDF opened in the viewer) is "
+    "kept for the user by itself, after the task ends. To get a file the task asks for, click what downloads it once and "
+    "check the result says it downloaded; do not open, read or download it again. A PDF that opens in Chrome's viewer "
+    "is downloaded already."
+)
+
+
 def make_llm(llm: dict[str, Any]) -> Any:
     """browser-use's client for the task's model, pointed at the XAAS proxy with the task's token as its key."""
     if llm["kind"] == "anthropic":
@@ -244,6 +283,7 @@ async def run_browser_use(
     on_step: Callable[[int, str, list[str], str], Awaitable[None]],
     should_stop: Callable[[], bool],
     save_file: SaveFile | None = None,
+    downloads: bool = False,
 ) -> Any:
     """Runs browser-use's agent on the running Chrome and returns its history."""
     from browser_use import Agent
@@ -265,7 +305,7 @@ async def run_browser_use(
         register_should_stop_callback=stop_callback,
         # Screenshots are saved only with the save actions (when a SCREENSHOTS folder is chosen), never to this computer.
         tools=capture_tools(save_file),
-        extend_system_message=SYSTEM_NOTE if save_file else None,
+        extend_system_message="\n\n".join(note for note in (SYSTEM_NOTE if save_file else "", DOWNLOADS_NOTE if downloads else "") if note) or None,
         # Each extra model call costs the workspace: no judge of the answer.
         use_judge=False,
         # No written-out reasoning in each answer: Claude 5.5 models refuse a request for it (reasoning_extraction),

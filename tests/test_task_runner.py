@@ -80,7 +80,7 @@ def make_runner(api, agent):
 async def test_a_task_runs_reports_its_steps_and_its_answer():
     api = FakeApi()
 
-    async def agent(*, view, browser, output, on_step, should_stop, save_file=None):
+    async def agent(*, view, browser, output, on_step, should_stop, save_file=None, **_):
         assert save_file is None
         await on_step(1, "Open the page", ["navigate url=https://example.com"], "https://example.com/")
         return FakeHistory()
@@ -109,7 +109,7 @@ async def test_a_stopped_task_reports_nothing():
     api = FakeApi()
     runner, _ = make_runner(api, None)
 
-    async def agent(*, view, browser, output, on_step, should_stop, save_file=None):
+    async def agent(*, view, browser, output, on_step, should_stop, save_file=None, **_):
         runner.stop(VIEW["taskKey"])
         assert should_stop() is True
         return FakeHistory(done=False)
@@ -232,3 +232,33 @@ def test_claude_client_keeps_other_errors(monkeypatch):
     else:
         raise AssertionError("expected the error")
     assert llm._requires_auto_tool_choice() is False
+
+
+async def test_downloads_are_kept_before_the_result(tmp_path, monkeypatch):
+    from xaas_browser.tasks import downloads as downloads_module
+
+    api = FakeApi(view={**VIEW, "downloads": True})
+    calls = []
+
+    async def task_download(task_key, path, *, name, mime_type):
+        calls.append(("download", name, mime_type, api.results[:]))
+        return {"id": "f1", "name": name, "path": f"invoices/{name}", "mime_type": mime_type, "size": path.stat().st_size}
+
+    api.task_download = task_download
+    file = tmp_path / "invoice.pdf"
+
+    async def agent(*, view, browser, output, on_step, should_stop, save_file=None, downloads=False):
+        assert downloads is True
+        file.write_bytes(b"%PDF")
+        browser.downloaded_files.append(str(file))
+        return FakeHistory()
+
+    runner, browser = make_runner(api, agent)
+    browser.downloaded_files = []
+    monkeypatch.setattr(downloads_module, "DOWNLOAD_GRACE_S", 0.01)
+    monkeypatch.setattr(downloads_module.DownloadWatch.settle, "__defaults__", (1.0, 0.01))
+    await runner.run_one(VIEW["taskKey"])
+    # Uploaded first (XAAS lists it in the output when the result ends the task), then the result.
+    assert calls == [("download", "invoice.pdf", "application/pdf", [])]
+    assert len(api.results) == 1
+    assert not file.exists()

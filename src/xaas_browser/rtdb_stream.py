@@ -15,6 +15,10 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
+#: The database sends a `keep-alive` about every 30 s. A stream silent this long is dead (a sleep or a network change
+#: leaves the connection half-open, with no error): the read times out and the caller reconnects.
+STREAM_READ_TIMEOUT_S = 75.0
+
 
 @dataclass(frozen=True)
 class RtdbEvent:
@@ -51,9 +55,10 @@ def to_rtdb_event(event: str, data: str) -> RtdbEvent | None:
 
 
 async def stream_path(client: httpx.AsyncClient, database_url: str, path: str) -> AsyncIterator[RtdbEvent]:
-    """Events of `path` until the connection drops (the caller reconnects). The first event is the whole value."""
+    """Events of `path` until the connection drops or goes silent (the caller reconnects). The first event is the whole
+    value."""
     url = f"{database_url.rstrip('/')}/{path.strip('/')}.json"
-    async with client.stream("GET", url, headers={"Accept": "text/event-stream"}, timeout=httpx.Timeout(None, connect=15.0)) as response:
+    async with client.stream("GET", url, headers={"Accept": "text/event-stream"}, timeout=httpx.Timeout(15.0, read=STREAM_READ_TIMEOUT_S)) as response:
         if response.status_code != 200:
             body = await response.aread()
             raise StreamClosed(f"HTTP {response.status_code}: {body[:200]!r}")
