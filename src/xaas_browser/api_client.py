@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import platform
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -66,8 +67,8 @@ class AgentApi:
     async def close(self) -> None:
         await self._client.aclose()
 
-    async def _post(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
-        response = await self._client.post(path, json=body)
+    async def _post(self, path: str, body: dict[str, Any], *, timeout: httpx.Timeout | None = None) -> dict[str, Any]:
+        response = await self._client.post(path, json=body, **({"timeout": timeout} if timeout else {}))
         if response.status_code == 401:
             raise Unpaired()
         if response.status_code != 200:
@@ -120,6 +121,21 @@ class AgentApi:
             raise _error(response)
         return str(response.json()["path"])
 
+    async def task_download(self, task_key: str, path: Path, *, name: str, mime_type: str) -> dict[str, Any]:
+        """A file Chrome downloaded during the task, kept in the DOWNLOADS folder: XAAS signs a PUT, the file goes straight
+        to storage, then XAAS keeps it. Returns `{id, name, path, mime_type, size}`. ApiError with XAAS's reason when
+        refused (no folder, too large, too many)."""
+        size = path.stat().st_size
+        start = await self._post("/api/browser-agent/task-download", {"taskKey": task_key, "name": name[:200], "size": size, "mimeType": mime_type})
+        # Not the XAAS client: the signed URL is storage's and takes no bearer.
+        async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=15.0, write=600.0)) as storage:
+            with path.open("rb") as body:
+                headers = {**start.get("headers", {}), "Content-Length": str(size)}
+                response = await storage.put(start["uploadUrl"], content=_chunks(body), headers=headers)
+        if response.status_code >= 300:
+            raise ApiError(response.status_code, f"Storage refused the upload ({response.status_code}).")
+        return await self._post("/api/browser-agent/task-download/complete", {"taskKey": task_key, "uploadId": start["uploadId"]}, timeout=httpx.Timeout(90.0, connect=10.0))
+
     async def task_result(self, task_key: str, result: dict[str, Any]) -> dict[str, Any]:
         """The end of a task: `{success, text, json?, urls, steps, error?}`. `{ended: false}` when XAAS had already
         ended it (Stop, expiry)."""
@@ -129,3 +145,9 @@ class AgentApi:
         if response.status_code != 200:
             raise _error(response)
         return response.json()
+
+
+async def _chunks(body: Any, size: int = 1024 * 1024) -> Any:
+    """A file as an async stream for httpx, so a large download is never read into memory whole."""
+    while chunk := body.read(size):
+        yield chunk
