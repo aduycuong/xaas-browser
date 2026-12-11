@@ -35,13 +35,16 @@ class DownloadWatch:
     """Watches one task's downloads on `browser` (browser-use's BrowserSession): started with the task."""
 
     browser: Any
-    _before: set[str] = field(default_factory=set)
+    #: The files listed before the task, with their modification time then (None: not on disk any more). browser-use
+    #: lists a path once per session: a file downloaded again under the same name overwrites it and is not listed
+    #: again, so it is told apart by its time.
+    _before: dict[str, int | None] = field(default_factory=dict)
     _running: set[str] = field(default_factory=set)
     _changed: asyncio.Event = field(default_factory=asyncio.Event)
     _last_start: float = 0.0
 
     def __post_init__(self) -> None:
-        self._before = set(self._files())
+        self._before = {name: _mtime(Path(name)) for name in self._files()}
         watchdog = getattr(self.browser, "_downloads_watchdog", None)
         if watchdog is not None:
             watchdog.register_download_callbacks(on_start=self._on_start, on_progress=self._on_progress)
@@ -91,9 +94,28 @@ class DownloadWatch:
         seen: list[Path] = []
         for name in self._files():
             path = Path(name)
-            if name not in self._before and path.is_file() and path not in seen:
+            mtime = _mtime(path)
+            if mtime is None or path in seen:
+                continue
+            if name not in self._before or self._before[name] != mtime:
                 seen.append(path)
         return seen
+
+    def forget(self, path: Path) -> None:
+        """`path` is gone from this computer: browser-use stops listing it, so the agent is not shown a file that is
+        not there and a later download under the same name is listed again."""
+        files = getattr(self.browser, "_downloaded_files", None)
+        if isinstance(files, list):
+            with contextlib.suppress(ValueError):
+                files.remove(str(path))
+
+
+def _mtime(path: Path) -> int | None:
+    """When `path` was last written (ns), None when it is not a file on disk."""
+    try:
+        return path.stat().st_mtime_ns if path.is_file() else None
+    except OSError:
+        return None
 
 
 def mime_type_of(path: Path) -> str:
@@ -114,4 +136,5 @@ async def keep_downloads(watch: DownloadWatch, upload: UploadFile | None) -> lis
         finally:
             with contextlib.suppress(OSError):
                 path.unlink()
+            watch.forget(path)
     return kept
