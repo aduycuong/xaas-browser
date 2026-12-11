@@ -1,4 +1,5 @@
 import asyncio
+import os
 
 from xaas_browser.tasks import downloads as downloads_module
 from xaas_browser.tasks.downloads import DownloadWatch, keep_downloads, mime_type_of
@@ -21,22 +22,24 @@ class FakeSession:
     """browser-use's BrowserSession, as far as downloads go: the files downloaded so far, and its watchdog."""
 
     def __init__(self, files=()):
-        self._files = list(files)
+        self._downloaded_files = list(files)
         self._downloads_watchdog = FakeWatchdog()
 
     @property
     def downloaded_files(self):
-        return list(self._files)
+        return list(self._downloaded_files)
 
-    def download(self, path, guid="g1", *, finish_after=0.0):
+    def download(self, path, guid="g1", *, finish_after=0.0, content=b"%PDF-1.7 invoice"):
         """Chrome starts a download (a click on Download, a blob: link, the PDF viewer) and finishes it later."""
         for callback in self._downloads_watchdog.start:
             callback({"guid": guid})
 
         async def finish():
             await asyncio.sleep(finish_after)
-            path.write_bytes(b"%PDF-1.7 invoice")
-            self._files.append(str(path))
+            path.write_bytes(content)
+            # As browser-use: a path is listed once per session, a file downloaded again under its name is not.
+            if str(path) not in self._downloaded_files:
+                self._downloaded_files.append(str(path))
             for callback in self._downloads_watchdog.progress:
                 callback({"guid": guid, "state": "completed"})
 
@@ -99,6 +102,35 @@ async def test_without_a_folder_downloads_are_only_removed(tmp_path):
     await session.download(tmp_path / "invoice.pdf")
     assert await keep_downloads(watch, None) == []
     assert list(tmp_path.iterdir()) == []
+
+
+async def test_a_file_kept_by_an_earlier_task_is_kept_again_when_downloaded_again(tmp_path):
+    session = FakeSession()
+
+    async def upload(path, name, mime_type):
+        return {"name": name, "bytes": path.read_bytes()}
+
+    first = DownloadWatch(session)
+    await session.download(tmp_path / "1C26TVT_00000006.pdf", "a", content=b"first")
+    assert await keep_downloads(first, upload) == [{"name": "1C26TVT_00000006.pdf", "bytes": b"first"}]
+    first.close()
+    # The kept file is gone, and browser-use no longer lists it to the agent.
+    assert session.downloaded_files == []
+
+    second = DownloadWatch(session)
+    await session.download(tmp_path / "1C26TVT_00000006.pdf", "b", content=b"second")
+    assert await keep_downloads(second, upload) == [{"name": "1C26TVT_00000006.pdf", "bytes": b"second"}]
+
+
+async def test_a_file_left_on_disk_and_downloaded_again_under_its_name_is_new(tmp_path):
+    old = tmp_path / "HOADON_768.zip"
+    old.write_bytes(b"old")
+    os.utime(old, ns=(1_000_000_000, 1_000_000_000))
+    session = FakeSession([str(old)])
+    watch = DownloadWatch(session)
+    assert watch.new_files() == []
+    await session.download(old, content=b"new")
+    assert watch.new_files() == [old]
 
 
 def test_mime_type_from_the_name(tmp_path):
