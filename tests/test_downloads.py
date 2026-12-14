@@ -137,3 +137,55 @@ def test_mime_type_from_the_name(tmp_path):
     assert mime_type_of(tmp_path / "a.pdf") == "application/pdf"
     assert mime_type_of(tmp_path / "noext") == "application/octet-stream"
     assert downloads_module.MAX_DOWNLOADS == 20
+
+
+class FakeRegistry:
+    def __init__(self, methods=()):
+        self._handlers = {method: object() for method in methods}
+
+
+class FakeClient:
+    def __init__(self, methods=()):
+        self._event_registry = FakeRegistry(methods)
+
+
+class SetupWatchdog(FakeWatchdog):
+    """The downloads watchdog's set-up: once per browser, unless its flag is cleared."""
+
+    def __init__(self, browser):
+        super().__init__()
+        self.browser = browser
+        self._download_cdp_session_setup = True
+        self.attached = []
+
+    async def attach_to_target(self, target_id):
+        self.attached.append(target_id)
+        if not self._download_cdp_session_setup:
+            self.browser._cdp_client_root._event_registry._handlers["Browser.downloadWillBegin"] = object()
+            self._download_cdp_session_setup = True
+
+
+class ReconnectingSession(FakeSession):
+    def __init__(self, client):
+        super().__init__()
+        self._cdp_client_root = client
+        self.agent_focus_target_id = "T1"
+        self._downloads_watchdog = SetupWatchdog(self)
+
+
+async def test_downloads_are_set_up_again_after_a_reconnect():
+    # The reconnected client has no download handler: Chrome would save to the person's Downloads folder.
+    session = ReconnectingSession(FakeClient())
+    await downloads_module.ensure_download_listeners(session)
+    assert session._downloads_watchdog.attached == ["T1"]
+    assert "Browser.downloadWillBegin" in session._cdp_client_root._event_registry._handlers
+
+
+async def test_downloads_set_up_on_the_current_connection_are_left_alone():
+    session = ReconnectingSession(FakeClient(["Browser.downloadWillBegin"]))
+    await downloads_module.ensure_download_listeners(session)
+    assert session._downloads_watchdog.attached == []
+
+
+async def test_a_browser_without_a_connection_is_left_alone():
+    await downloads_module.ensure_download_listeners(FakeSession())
