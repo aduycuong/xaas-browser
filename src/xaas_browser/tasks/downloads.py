@@ -110,6 +110,32 @@ class DownloadWatch:
                 files.remove(str(path))
 
 
+async def ensure_download_listeners(browser: Any) -> None:
+    """Makes Chrome save downloads where browser-use's watchdog lists them, on the current CDP connection.
+
+    browser-use sets this up once per browser (`Browser.setDownloadBehavior` and the `downloadWillBegin` /
+    `downloadProgress` handlers) and only sets it up again after a stop. After the CDP WebSocket drops and reconnects
+    (the computer slept, say), Chrome forgets the download behaviour of the old connection and the new client has no
+    handlers: files went to the person's Downloads folder and the task saw none. Set up again here, before each task,
+    when the current client has no download handler. Private parts of browser-use, pinned < 1.0."""
+    watchdog = getattr(browser, "_downloads_watchdog", None)
+    client = getattr(browser, "_cdp_client_root", None)
+    if watchdog is None or client is None:
+        return
+    handlers = getattr(getattr(client, "_event_registry", None), "_handlers", None)
+    if not isinstance(handlers, dict) or "Browser.downloadWillBegin" in handlers:
+        return
+    target_id = getattr(browser, "agent_focus_target_id", None)
+    if not target_id:
+        return
+    logger.info("Setting up downloads again on the reconnected Chrome")
+    try:
+        object.__setattr__(watchdog, "_download_cdp_session_setup", False)
+        await watchdog.attach_to_target(target_id)
+    except Exception:
+        logger.warning("Downloads could not be set up again", exc_info=True)
+
+
 def _mtime(path: Path) -> int | None:
     """When `path` was last written (ns), None when it is not a file on disk."""
     try:

@@ -17,7 +17,7 @@ import httpx
 
 from xaas_browser.api_client import AgentApi, ApiError, Unpaired
 from xaas_browser.tasks.captures import SYSTEM_NOTE, SaveFile, capture_tools
-from xaas_browser.tasks.downloads import DownloadWatch, UploadFile, keep_downloads
+from xaas_browser.tasks.downloads import DownloadWatch, UploadFile, ensure_download_listeners, keep_downloads
 from xaas_browser.tasks.schema_model import OutputModel, output_model, read_answer
 
 logger = logging.getLogger(__name__)
@@ -105,6 +105,7 @@ class TaskRunner:
         watch: DownloadWatch | None = None
         try:
             browser = await self.browser()
+            await ensure_download_listeners(browser)
             # Files downloaded from here on are the task's (kept in DOWNLOADS, or removed from this computer).
             watch = DownloadWatch(browser)
             if view.get("startUrl"):
